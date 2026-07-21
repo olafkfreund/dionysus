@@ -1,0 +1,23 @@
+# Binaries
+cloud-slides
+cloud-slides.exe
+
+# Database and runtime data directories
+data/
+cloud-slides.db
+cloud-slides.db-journal
+
+# Devenv and local development environments
+.devenv/
+.direnv/
+.go/
+.envrc
+
+# IDEs
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
