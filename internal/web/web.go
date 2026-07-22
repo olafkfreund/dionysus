@@ -95,6 +95,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/seed-multimedia-demo", s.requireAuthAPI(s.handleAPISeedMultimediaDemo))
 	mux.HandleFunc("/api/settings", s.requireAuthAPI(s.handleAPISettings))
 	mux.HandleFunc("/api/mcp/generate-key", s.requireAuthAPI(s.handleAPIGenerateMCPKey))
+	mux.HandleFunc("/api/llm/chat", s.requireAuthAPI(s.handleAPILLMChat))
 
 	log.Printf("Starting HTTP Web Server on %s", s.addr)
 	return http.ListenAndServe(s.addr, mux)
@@ -142,6 +143,14 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		"GitHubClientID": settings["github_client_id"],
 		"GitHubSecret":   settings["github_client_secret"],
 		"GitHubRedirect": settings["github_redirect_url"],
+		"LLMProvider":    firstNonEmpty(settings["llm_provider"], "ollama"),
+		"OllamaURL":      firstNonEmpty(settings["llm_ollama_url"], "http://localhost:11434"),
+		"OllamaModel":    firstNonEmpty(settings["llm_ollama_model"], "llama3.1"),
+		"OpenAIBase":     firstNonEmpty(settings["llm_openai_base"], "https://api.openai.com/v1"),
+		"OpenAIKey":      settings["llm_openai_key"],
+		"OpenAIModel":    firstNonEmpty(settings["llm_openai_model"], "gpt-4o-mini"),
+		"GeminiKey":      settings["llm_gemini_key"],
+		"GeminiModel":    firstNonEmpty(settings["llm_gemini_model"], "gemini-2.0-flash"),
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -2049,6 +2058,15 @@ var templates = map[string]string{
             </div>
             <button type="button" id="webmcp-voice-toggle" class="btn-action" onclick="toggleWebMCPVoice()" title="Toggle spoken replies" style="padding: 4px 10px; font-size: 0.8rem;">Voice: On</button>
         </div>
+        <div style="padding: 8px 12px; border-bottom: 1px solid var(--border-color, #504945); display: flex; align-items: center; gap: 8px;">
+            <label for="webmcp-llm" style="font-size: 0.78rem; color: var(--text-muted, #a89984);">Model</label>
+            <select id="webmcp-llm" style="flex: 1; background: var(--bg-base); color: var(--text-main); border: 1px solid var(--border-color, #504945); border-radius: 6px; padding: 4px 8px; font-size: 0.8rem;">
+                <option value="command">Command box (no LLM)</option>
+                <option value="ollama">Ollama (local)</option>
+                <option value="openai">OpenAI-compatible</option>
+                <option value="gemini">Gemini</option>
+            </select>
+        </div>
         <div class="webmcp-body" id="webmcp-chat-log">
             <div class="webmcp-msg webmcp-msg-ai" id="webmcp-status">
                 Registering Dionysus tools with your browser AI agent...
@@ -2399,8 +2417,10 @@ var templates = map[string]string{
             drawer.style.display = (drawer.style.display === 'flex') ? 'none' : 'flex';
         }
 
-        // Honest command box: maps a couple of plain commands to real tool calls.
-        // Full natural language is the job of a connected WebMCP agent, not this box.
+        // Chat handler. With a model selected, talk to the chosen LLM through the
+        // server proxy (which runs the MCP tool-calling loop). Otherwise the command
+        // box maps a couple of plain commands directly to tool calls.
+        let webmcpHistory = [];
         async function sendWebMCPPrompt(e) {
             e.preventDefault();
             const input = document.getElementById('webmcp-prompt-input');
@@ -2414,25 +2434,43 @@ var templates = map[string]string{
             log.appendChild(userMsg);
             input.value = '';
 
+            const provider = document.getElementById('webmcp-llm').value;
             const reply = document.createElement('div');
             reply.className = 'webmcp-msg webmcp-msg-ai';
-            reply.textContent = 'Running...';
+            reply.textContent = provider === 'command' ? 'Running...' : 'Thinking...';
             log.appendChild(reply);
             log.scrollTop = log.scrollHeight;
 
             try {
-                const lower = cmd.toLowerCase();
-                if (lower.startsWith('create')) {
-                    const title = (cmd.replace(/^create( a)?( deck| presentation)?( titled| about| named| called)?/i, '').trim() || 'Untitled Deck').slice(0, 60);
-                    reply.textContent = await window.WebMCP.callTool('create_presentation', {
-                        title: title,
-                        content: '# ' + title + '\n\n---\n\n## Slide 2\n\n- Created via WebMCP'
-                    });
-                    setTimeout(() => location.reload(), 1200);
-                } else if (lower.includes('list') || lower.includes('show') || lower.includes('decks')) {
-                    reply.textContent = await window.WebMCP.callTool('list_presentations', {});
+                if (provider === 'command') {
+                    const lower = cmd.toLowerCase();
+                    if (lower.startsWith('create')) {
+                        const title = (cmd.replace(/^create( a)?( deck| presentation)?( titled| about| named| called)?/i, '').trim() || 'Untitled Deck').slice(0, 60);
+                        reply.textContent = await window.WebMCP.callTool('create_presentation', {
+                            title: title,
+                            content: '# ' + title + '\n\n---\n\n## Slide 2\n\n- Created via WebMCP'
+                        });
+                        setTimeout(() => location.reload(), 1200);
+                    } else if (lower.includes('list') || lower.includes('show') || lower.includes('decks')) {
+                        reply.textContent = await window.WebMCP.callTool('list_presentations', {});
+                    } else {
+                        reply.textContent = 'Commands: "create <title>" or "list decks". Pick a model above to chat in natural language.';
+                    }
                 } else {
-                    reply.textContent = 'Commands: "create <title>" or "list decks". For natural language, connect a WebMCP-capable AI agent - the Dionysus tools are already registered with it.';
+                    // Talk to the selected LLM; it can call the MCP tools server-side.
+                    webmcpHistory.push({ role: 'user', content: cmd });
+                    const res = await fetch('/api/llm/chat', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'same-origin',
+                        body: JSON.stringify({ provider: provider, messages: webmcpHistory })
+                    });
+                    const data = await res.json();
+                    if (!res.ok || data.error) throw new Error(data.error || ('HTTP ' + res.status));
+                    reply.textContent = data.reply || '(no reply)';
+                    webmcpHistory.push({ role: 'assistant', content: data.reply || '' });
+                    // The model may have created/edited decks; refresh the dashboard.
+                    if (/creat|updat|delet/i.test(data.reply || '')) setTimeout(() => location.reload(), 1800);
                 }
                 speakWebMCP(reply.textContent);
             } catch (err) {
@@ -3255,6 +3293,64 @@ var templates = map[string]string{
                 <button type="submit" class="btn btn-primary">Save OAuth Configuration</button>
             </form>
         </div>
+
+        <div class="card">
+            <div class="card-title">
+                <svg class="icon-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a2 2 0 0 1 2 2v1a7 7 0 0 1 5 6.7V17a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5.3A7 7 0 0 1 10 5V4a2 2 0 0 1 2-2z"/><line x1="9" y1="22" x2="15" y2="22"/></svg>
+                AI Chat (LLM) Providers
+            </div>
+            <p style="color: var(--text-muted); margin-top: -6px; margin-bottom: 16px;">
+                Choose the model the dashboard chat uses. Keys are stored on the server and never sent to the browser.
+                The selected model can read, create, edit, and delete decks through the MCP tools.
+            </p>
+
+            <form onsubmit="saveLLMSettings(event)">
+                <div class="form-group">
+                    <label>Active Provider</label>
+                    <select id="llm_provider">
+                        <option value="ollama" {{ if eq .LLMProvider "ollama" }}selected{{ end }}>Ollama (local)</option>
+                        <option value="openai" {{ if eq .LLMProvider "openai" }}selected{{ end }}>OpenAI-compatible</option>
+                        <option value="gemini" {{ if eq .LLMProvider "gemini" }}selected{{ end }}>Gemini</option>
+                    </select>
+                </div>
+
+                <h4 style="color: var(--accent-orange); margin: 18px 0 8px;">Ollama (local, no key)</h4>
+                <div class="form-group">
+                    <label>Ollama Base URL</label>
+                    <input type="text" id="llm_ollama_url" value="{{ .OllamaURL }}" placeholder="http://localhost:11434">
+                </div>
+                <div class="form-group">
+                    <label>Ollama Model</label>
+                    <input type="text" id="llm_ollama_model" value="{{ .OllamaModel }}" placeholder="llama3.1">
+                </div>
+
+                <h4 style="color: var(--accent-orange); margin: 18px 0 8px;">OpenAI-compatible (OpenAI, LM Studio, vLLM, ...)</h4>
+                <div class="form-group">
+                    <label>Base URL</label>
+                    <input type="text" id="llm_openai_base" value="{{ .OpenAIBase }}" placeholder="https://api.openai.com/v1">
+                </div>
+                <div class="form-group">
+                    <label>API Key</label>
+                    <input type="password" id="llm_openai_key" value="{{ .OpenAIKey }}" placeholder="sk-...">
+                </div>
+                <div class="form-group">
+                    <label>Model</label>
+                    <input type="text" id="llm_openai_model" value="{{ .OpenAIModel }}" placeholder="gpt-4o-mini">
+                </div>
+
+                <h4 style="color: var(--accent-orange); margin: 18px 0 8px;">Gemini (Google)</h4>
+                <div class="form-group">
+                    <label>Gemini API Key</label>
+                    <input type="password" id="llm_gemini_key" value="{{ .GeminiKey }}" placeholder="AIza...">
+                </div>
+                <div class="form-group">
+                    <label>Gemini Model</label>
+                    <input type="text" id="llm_gemini_model" value="{{ .GeminiModel }}" placeholder="gemini-2.0-flash">
+                </div>
+
+                <button type="submit" class="btn btn-primary">Save AI Provider Settings</button>
+            </form>
+        </div>
     </div>
 
     <script>
@@ -3309,6 +3405,26 @@ var templates = map[string]string{
                 body: JSON.stringify(payload)
             });
             showAlert('OAuth SSO settings saved!');
+        }
+
+        async function saveLLMSettings(e) {
+            e.preventDefault();
+            const payload = {
+                llm_provider: document.getElementById('llm_provider').value,
+                llm_ollama_url: document.getElementById('llm_ollama_url').value,
+                llm_ollama_model: document.getElementById('llm_ollama_model').value,
+                llm_openai_base: document.getElementById('llm_openai_base').value,
+                llm_openai_key: document.getElementById('llm_openai_key').value,
+                llm_openai_model: document.getElementById('llm_openai_model').value,
+                llm_gemini_key: document.getElementById('llm_gemini_key').value,
+                llm_gemini_model: document.getElementById('llm_gemini_model').value
+            };
+            await fetch('/api/settings', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload)
+            });
+            showAlert('AI provider settings saved!');
         }
 
         async function regenerateKey() {

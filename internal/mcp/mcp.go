@@ -204,6 +204,18 @@ func (s *Server) ProcessRequest(req JSONRPCRequest) JSONRPCResponse {
 	}
 }
 
+// Tools returns the MCP tool definitions (name/description/inputSchema), so other
+// subsystems (e.g. the LLM proxy) can expose the same tools without duplicating them.
+func (s *Server) Tools() []map[string]interface{} {
+	return s.getToolDefinitions()
+}
+
+// CallTool executes a tool by name and returns its text result. Shared entry point
+// for the MCP JSON-RPC handler and the in-process LLM tool-calling loop.
+func (s *Server) CallTool(name string, args map[string]interface{}) (string, error) {
+	return s.executeTool(name, args)
+}
+
 func (s *Server) getToolDefinitions() []map[string]interface{} {
 	return []map[string]interface{}{
 		{
