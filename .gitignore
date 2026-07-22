@@ -21,3 +21,5 @@ cloud-slides.db-journal
 *.njsproj
 *.sln
 *.sw?
+.server.pid
+

@@ -21,6 +21,21 @@ check-syntax:
     go vet ./...
     nix flake check
 
+# Validate repository (runs tests and syntax check)
+validate: test check-syntax
+
+# Build Docker image
+docker-build:
+    docker build -t cloud-slides:latest .
+
+# Run Docker container via docker-compose
+docker-run:
+    docker-compose up -d
+
+# Stop Docker container via docker-compose
+docker-stop:
+    docker-compose down
+
 # Start server in foreground
 start: build-go
     ./bin/cloud-slides --http=:8080 --ssh=:2222 --db=data/cloud-slides.db
@@ -43,3 +58,4 @@ restart: stop start-bg
 # Clean up build artifacts and local state
 clean:
     rm -rf bin result data .server.pid
+

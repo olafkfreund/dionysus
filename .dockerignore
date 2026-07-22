@@ -1,0 +1,9 @@
+.git
+.gitignore
+.dockerignore
+bin/
+data/
+result
+*.db
+*.log
+.server.pid

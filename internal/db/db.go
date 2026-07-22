@@ -1,7 +1,9 @@
 package db
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,12 +15,13 @@ import (
 
 // User represents a user in the system
 type User struct {
-	ID         string    `json:"id"`
-	Email      string    `json:"email"`
-	Name       string    `json:"name"`
-	Provider   string    `json:"provider"`
-	ProviderID string    `json:"provider_id"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID           string    `json:"id"`
+	Email        string    `json:"email"`
+	Name         string    `json:"name"`
+	Provider     string    `json:"provider"`
+	ProviderID   string    `json:"provider_id"`
+	PasswordHash string    `json:"-"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // GitSource represents a git repository source for slides
@@ -73,6 +76,7 @@ func NewClient(dbPath string) (*Client, error) {
 			name TEXT,
 			provider TEXT NOT NULL,
 			provider_id TEXT NOT NULL,
+			password_hash TEXT DEFAULT '',
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);`,
 		`CREATE TABLE IF NOT EXISTS git_sources (
@@ -108,6 +112,9 @@ func NewClient(dbPath string) (*Client, error) {
 		}
 	}
 
+	// Add password_hash column if missing in legacy database
+	_, _ = db.Exec("ALTER TABLE users ADD COLUMN password_hash TEXT DEFAULT ''")
+
 	return &Client{db: db}, nil
 }
 
@@ -116,12 +123,19 @@ func (c *Client) Close() error {
 	return c.db.Close()
 }
 
+// HashPassword produces a SHA256 hashed password string
+func HashPassword(password string) string {
+	h := sha256.New()
+	h.Write([]byte("cloud-slides-salt:" + password))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // GetUserByEmail finds a user by email
 func (c *Client) GetUserByEmail(email string) (*User, error) {
-	row := c.db.QueryRow("SELECT id, email, name, provider, provider_id, created_at FROM users WHERE email = ?", email)
+	row := c.db.QueryRow("SELECT id, email, name, provider, provider_id, COALESCE(password_hash, ''), created_at FROM users WHERE email = ?", email)
 	var u User
 	var createdAt string
-	err := row.Scan(&u.ID, &u.Email, &u.Name, &u.Provider, &u.ProviderID, &createdAt)
+	err := row.Scan(&u.ID, &u.Email, &u.Name, &u.Provider, &u.ProviderID, &u.PasswordHash, &createdAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	} else if err != nil {
@@ -137,20 +151,163 @@ func (c *Client) GetUserByEmail(email string) (*User, error) {
 
 // CreateUser creates a new user
 func (c *Client) CreateUser(email, name, provider, providerID string) (*User, error) {
+	return c.CreateUserWithPassword(email, name, "", provider, providerID)
+}
+
+// CreateUserWithPassword creates a new user with password hash
+func (c *Client) CreateUserWithPassword(email, name, password, provider, providerID string) (*User, error) {
 	id := uuid.New().String()
-	_, err := c.db.Exec("INSERT INTO users (id, email, name, provider, provider_id) VALUES (?, ?, ?, ?, ?)",
-		id, email, name, provider, providerID)
+	hash := ""
+	if password != "" {
+		hash = HashPassword(password)
+	}
+	if provider == "" {
+		provider = "local"
+	}
+	if providerID == "" {
+		providerID = id
+	}
+	_, err := c.db.Exec("INSERT INTO users (id, email, name, provider, provider_id, password_hash) VALUES (?, ?, ?, ?, ?, ?)",
+		id, email, name, provider, providerID, hash)
 	if err != nil {
 		return nil, err
 	}
 	return &User{
-		ID:         id,
-		Email:      email,
-		Name:       name,
-		Provider:   provider,
-		ProviderID: providerID,
-		CreatedAt:  time.Now(),
+		ID:           id,
+		Email:        email,
+		Name:         name,
+		Provider:     provider,
+		ProviderID:   providerID,
+		PasswordHash: hash,
+		CreatedAt:    time.Now(),
 	}, nil
+}
+
+// AuthenticateUser verifies email & password
+func (c *Client) AuthenticateUser(email, password string) (*User, error) {
+	user, err := c.GetUserByEmail(email)
+	if err != nil || user == nil {
+		return nil, fmt.Errorf("user not found")
+	}
+	if user.PasswordHash == "" || user.PasswordHash != HashPassword(password) {
+		return nil, fmt.Errorf("invalid password")
+	}
+	return user, nil
+}
+
+// GetAllUsers returns all registered users
+func (c *Client) GetAllUsers() ([]User, error) {
+	rows, err := c.db.Query("SELECT id, email, name, provider, provider_id, created_at FROM users ORDER BY created_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var users []User
+	for rows.Next() {
+		var u User
+		var createdAt string
+		err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Provider, &u.ProviderID, &createdAt)
+		if err != nil {
+			return nil, err
+		}
+		u.CreatedAt, _ = time.Parse(time.RFC3339, createdAt)
+		if u.CreatedAt.IsZero() {
+			u.CreatedAt, _ = time.Parse("2006-01-02 15:04:05", createdAt)
+		}
+		users = append(users, u)
+	}
+	return users, nil
+}
+
+// SeedMultimediaDemo creates a rich multimedia presentation with Mermaid, images, video and code
+func (c *Client) SeedMultimediaDemo(userID string) (*Presentation, error) {
+	title := "🌌 Multimedia & Diagram Demo"
+	content := `# 🌌 Cloud-Slides Multimedia Demo
+### Dynamic Markdown Presentation Platform
+
+---
+
+## 🎨 Gruvbox Theme & Features
+- **Gruvbox Dark & Light Themes**: Dynamic palette switching.
+- **Monaco Code Editor**: Live Markdown editing directly in browser.
+- **Terminal Presenter**: Seamless SSH TUI presentation support.
+- **Full Multimedia Support**: Diagrams, high-res images, and video embedding.
+
+---
+
+## 📊 Interactive Mermaid Diagrams
+
+### Architecture Flowchart
+` + "```mermaid" + `
+graph TD
+    A[Markdown Source] --> B(Cloud-Slides Engine)
+    B --> C{Output Channel}
+    C -->|Web Browser| D[Reveal.js + Monaco Editor]
+    C -->|SSH Terminal| E[Charm CLI Wish + Bubble Tea]
+` + "```" + `
+
+---
+
+## 🔄 Sequence Diagram
+
+` + "```mermaid" + `
+sequenceDiagram
+    autonumber
+    actor Presenter
+    participant WebPortal as Web Portal (Monaco)
+    participant Database as SQLite Database
+    participant SSH as Terminal SSH Server
+
+    Presenter->>WebPortal: Edit & Save Presentation
+    WebPortal->>Database: Store Markdown & Media Links
+    Presenter->>SSH: Connect via SSH (ssh -p 2222 host)
+    SSH->>Database: Fetch Presentation
+    SSH->>Presenter: Display Interactive TUI Presentation
+` + "```" + `
+
+---
+
+## 🖼️ High-Resolution Multimedia Images
+
+![Cloud Infrastructure & Network](https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=1200&q=80)
+
+*Responsive rendering with custom borders & rounded glassmorphism styles.*
+
+---
+
+## 🎥 Embedded HTML5 Video
+
+<video controls autoplay loop muted style="width: 100%; max-height: 440px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.5);">
+    <source src="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4" type="video/mp4">
+    Your browser does not support HTML5 video tags.
+</video>
+
+---
+
+## 💻 Live Code Block Demonstration
+
+` + "```go" + `
+package main
+
+import (
+	"fmt"
+	"github.com/cloud-slides/internal/web"
+)
+
+func main() {
+	fmt.Println("Cloud-Slides Multimedia & Monaco Demo Ready!")
+}
+` + "```" + `
+
+---
+
+## 🚀 Summary & Next Steps
+1. Switch between **Gruvbox Dark** and **Gruvbox Light** using the navbar toggle.
+2. Edit this presentation using the **Monaco Editor** in your dashboard.
+3. Present directly via **Web** or in your **Terminal** via SSH!
+`
+	return c.CreatePresentation(userID, title, content, "local", nil, "")
 }
 
 // CreateGitSource creates a new Git repo source configuration

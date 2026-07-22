@@ -94,4 +94,30 @@ func TestDBOperations(t *testing.T) {
 	if deletedPres != nil {
 		t.Errorf("presentation was not deleted")
 	}
+
+	// 8. Test Password Auth & User Creation
+	pwdUser, err := client.CreateUserWithPassword("alice@example.com", "Alice Smith", "secret123", "local", "")
+	if err != nil {
+		t.Fatalf("failed creating user with password: %v", err)
+	}
+	authUser, err := client.AuthenticateUser("alice@example.com", "secret123")
+	if err != nil || authUser.ID != pwdUser.ID {
+		t.Fatalf("failed authenticating user with valid password: %v", err)
+	}
+	_, err = client.AuthenticateUser("alice@example.com", "wrongpass")
+	if err == nil {
+		t.Fatalf("expected authentication error with wrong password, got nil")
+	}
+
+	// 9. Test GetAllUsers
+	allUsers, err := client.GetAllUsers()
+	if err != nil || len(allUsers) < 2 {
+		t.Fatalf("expected at least 2 users from GetAllUsers, got %d", len(allUsers))
+	}
+
+	// 10. Test SeedMultimediaDemo
+	demoPres, err := client.SeedMultimediaDemo(pwdUser.ID)
+	if err != nil || demoPres == nil {
+		t.Fatalf("failed seeding multimedia demo: %v", err)
+	}
 }
