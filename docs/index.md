@@ -27,10 +27,12 @@ CGO-free, so it cross-compiles to a static binary and runs anywhere.
 ## What it does
 
 - **Markdown decks.** Write slides in plain Markdown, separated by `---`. No proprietary format.
-- **Two presenters, one source.** View a deck in the browser, or run `ssh -p 2222 host` and navigate it in a terminal TUI.
+- **Two presenters, one source.** View a deck in the browser, or run `ssh -p 2222 host` and navigate it in a terminal TUI — with images rendered as real pixels or truecolor blocks.
 - **Built-in MCP server.** AI agents (Claude, Cursor, and other MCP clients) can list, create, view, update, and delete decks over JSON-RPC 2.0 at `/mcp`.
-- **Git synchronization.** Point Dionysus at a Git repository and it keeps a deck in sync with a Markdown file on a branch.
-- **Imports.** Convert PowerPoint (`.pptx`) and Google Slides into Markdown decks.
+- **WebMCP.** The dashboard registers the tools with the browser's own AI agent via `navigator.modelContext`.
+- **In-portal AI chat.** Talk to a chosen model — Ollama (local), any OpenAI-compatible endpoint, or Gemini — and it drives the tools. Keys stay server-side.
+- **Voice.** Speak to the chat and hear replies via the browser's native Web Speech API.
+- **Git sync and imports.** Keep a deck in sync with a repo, or import PowerPoint (`.pptx`, with embedded pictures and icons) and Google Slides.
 - **Accounts.** Email and password authentication, optional GitHub OAuth2, and a user management portal.
 - **CGO-free.** A statically linked SQLite driver means one portable binary and trivial containers.
 

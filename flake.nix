@@ -10,11 +10,13 @@
   outputs = { self, nixpkgs, devenv, systems, ... } @ inputs:
     let
       forEachSystem = nixpkgs.lib.genAttrs (import systems);
-    in {
+    in
+    {
       packages = forEachSystem (system:
         let
           pkgs = import nixpkgs { inherit system; };
-        in {
+        in
+        {
           default = pkgs.buildGoModule {
             pname = "cloud-slides";
             version = "1.0.0";
@@ -27,8 +29,8 @@
             nativeBuildInputs = [ pkgs.go ];
 
             meta = with pkgs.lib; {
-              description = "Markdown presentation server (Web & Terminal)";
-              homepage = "https://github.com/cloud-slides";
+              description = "Dionysus: Markdown presentation server (Web, Terminal, MCP)";
+              homepage = "https://github.com/olafkfreund/dionysus";
               license = licenses.mit;
               mainProgram = "cloud-slides";
             };
@@ -38,7 +40,8 @@
       devShells = forEachSystem (system:
         let
           pkgs = import nixpkgs { inherit system; };
-        in {
+        in
+        {
           default = devenv.lib.mkShell {
             inherit inputs pkgs;
             modules = [
