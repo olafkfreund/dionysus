@@ -2160,6 +2160,12 @@ var templates = map[string]string{
             margin: 20px 0;
         }
 
+        .reveal video, .reveal iframe, .reveal audio {
+            pointer-events: auto !important;
+            z-index: 1000 !important;
+            position: relative;
+        }
+
         .icon-svg {
             display: inline-block;
             vertical-align: middle;
@@ -2220,8 +2226,35 @@ var templates = map[string]string{
         Reveal.initialize({
             hash: true,
             slideNumber: 'c/t',
+            keyboard: true,
             plugins: [ RevealMarkdown, RevealHighlight, RevealNotes ]
         }).then(async () => {
+            // Window-level Keyboard shortcuts (Space = Next, Shift+Space = Prev, Arrows)
+            window.addEventListener('keydown', (e) => {
+                if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) {
+                    return;
+                }
+                if (e.code === 'Space' || e.key === ' ' || e.code === 'ArrowRight' || e.code === 'PageDown') {
+                    e.preventDefault();
+                    if (e.shiftKey) {
+                        Reveal.prev();
+                    } else {
+                        Reveal.next();
+                    }
+                } else if (e.code === 'ArrowLeft' || e.code === 'PageUp') {
+                    e.preventDefault();
+                    Reveal.prev();
+                }
+            });
+
+            // Ensure video controls and pointer events work smoothly inside Reveal slides
+            document.querySelectorAll('video').forEach((v) => {
+                v.setAttribute('controls', 'true');
+                v.setAttribute('playsinline', 'true');
+                v.setAttribute('preload', 'auto');
+                v.style.pointerEvents = 'auto';
+            });
+
             const currentTheme = document.documentElement.getAttribute('data-theme') === 'gruvbox-light' ? 'default' : 'dark';
             if (window.mermaid) {
                 mermaid.initialize({

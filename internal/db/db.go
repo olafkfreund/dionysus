@@ -295,8 +295,9 @@ sequenceDiagram
 
 ## Embedded HTML5 Video
 
-<video controls autoplay loop muted style="width: 100%; max-height: 440px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.5);">
+<video controls playsinline preload="auto" style="width: 100%; max-height: 440px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); pointer-events: auto;">
     <source src="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4" type="video/mp4">
+    <source src="https://www.w3schools.com/html/mov_bbb.mp4" type="video/mp4">
     Your browser does not support HTML5 video tags.
 </video>
 
