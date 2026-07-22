@@ -171,9 +171,9 @@ func (m *dashboardModel) View() string {
 
 	var s strings.Builder
 	s.WriteString(lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#7D56F4")).
+		Foreground(lipgloss.Color("#fe8019")).
 		Bold(true).
-		Render("🌌 CLOUD-SLIDES TERMINAL PRESENTER\n\n"))
+		Render("DIONYSUS TERMINAL PRESENTER\n\n"))
 
 	s.WriteString("Select a presentation to present, or press 'q' to exit:\n\n")
 
