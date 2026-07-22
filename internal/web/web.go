@@ -2047,6 +2047,7 @@ var templates = map[string]string{
                 <svg class="icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
                 WebMCP Agent Tools
             </div>
+            <button type="button" id="webmcp-voice-toggle" class="btn-action" onclick="toggleWebMCPVoice()" title="Toggle spoken replies" style="padding: 4px 10px; font-size: 0.8rem;">Voice: On</button>
         </div>
         <div class="webmcp-body" id="webmcp-chat-log">
             <div class="webmcp-msg webmcp-msg-ai" id="webmcp-status">
@@ -2054,7 +2055,8 @@ var templates = map[string]string{
             </div>
         </div>
         <form class="webmcp-footer" onsubmit="sendWebMCPPrompt(event)">
-            <input type="text" id="webmcp-prompt-input" class="webmcp-input" placeholder="create &lt;title&gt;   or   list decks" required>
+            <button type="button" id="webmcp-mic" class="btn-action" onclick="toggleWebMCPMic()" title="Speak a command (voice input)">Mic</button>
+            <input type="text" id="webmcp-prompt-input" class="webmcp-input" placeholder="Speak or type: create &lt;title&gt;  /  list decks" required>
             <button type="submit" class="btn-action btn-present">Run</button>
         </form>
     </div>
@@ -2432,13 +2434,87 @@ var templates = map[string]string{
                 } else {
                     reply.textContent = 'Commands: "create <title>" or "list decks". For natural language, connect a WebMCP-capable AI agent - the Dionysus tools are already registered with it.';
                 }
+                speakWebMCP(reply.textContent);
             } catch (err) {
                 reply.textContent = 'Error: ' + err.message;
                 reply.style.color = 'var(--accent-red)';
+                speakWebMCP('Sorry, that failed. ' + err.message);
             }
             log.scrollTop = log.scrollHeight;
         }
 
+        // --- Voice: spoken replies (SpeechSynthesis) + dictation (SpeechRecognition) ---
+        // Native Web Speech API, no dependencies, no API keys.
+        let webmcpVoiceOn = true;
+        let webmcpVoice = null;
+
+        function pickVoice() {
+            const voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
+            if (!voices.length) return null;
+            // Prefer clear, natural-sounding en-US voices.
+            const prefer = [/Google US English/i, /Samantha/i, /Microsoft (Aria|Jenny|Guy)/i, /Natural/i, /^en-US/i];
+            for (const re of prefer) {
+                const v = voices.find(v => re.test(v.name) || re.test(v.voiceURI) || re.test(v.lang));
+                if (v) return v;
+            }
+            return voices.find(v => v.lang && v.lang.startsWith('en')) || voices[0];
+        }
+
+        function initWebMCPVoice() {
+            if (!window.speechSynthesis) return;
+            webmcpVoice = pickVoice();
+            speechSynthesis.onvoiceschanged = () => { webmcpVoice = pickVoice(); };
+        }
+
+        function speakWebMCP(text) {
+            if (!webmcpVoiceOn || !window.speechSynthesis || !text) return;
+            // Speak a short human summary, not raw JSON.
+            let say = text.trim();
+            if (say.startsWith('[') || say.startsWith('{')) {
+                try {
+                    const data = JSON.parse(say);
+                    if (Array.isArray(data)) say = 'Found ' + data.length + ' presentation' + (data.length === 1 ? '' : 's') + '.';
+                    else say = data.title || 'Done.';
+                } catch (e) { say = 'Done.'; }
+            }
+            say = say.replace(/\s+/g, ' ').slice(0, 300);
+            speechSynthesis.cancel();
+            const u = new SpeechSynthesisUtterance(say);
+            if (webmcpVoice) { u.voice = webmcpVoice; u.lang = webmcpVoice.lang || 'en-US'; }
+            u.rate = 1.0; u.pitch = 1.0;
+            speechSynthesis.speak(u);
+        }
+
+        function toggleWebMCPVoice() {
+            webmcpVoiceOn = !webmcpVoiceOn;
+            const b = document.getElementById('webmcp-voice-toggle');
+            if (b) b.textContent = 'Voice: ' + (webmcpVoiceOn ? 'On' : 'Off');
+            if (!webmcpVoiceOn && window.speechSynthesis) speechSynthesis.cancel();
+        }
+
+        let webmcpRecognition = null, webmcpListening = false;
+        function toggleWebMCPMic() {
+            const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+            const micBtn = document.getElementById('webmcp-mic');
+            if (!SR) { setWebMCPStatus('Voice input is not supported in this browser.', true); return; }
+            if (webmcpListening) { if (webmcpRecognition) webmcpRecognition.stop(); return; }
+            webmcpRecognition = new SR();
+            webmcpRecognition.lang = 'en-US';
+            webmcpRecognition.interimResults = false;
+            webmcpRecognition.maxAlternatives = 1;
+            webmcpListening = true;
+            if (micBtn) micBtn.textContent = 'Listening';
+            webmcpRecognition.onresult = (e) => {
+                const transcript = e.results[0][0].transcript;
+                document.getElementById('webmcp-prompt-input').value = transcript;
+                sendWebMCPPrompt(new Event('submit'));  // run the spoken command
+            };
+            webmcpRecognition.onerror = () => {};
+            webmcpRecognition.onend = () => { webmcpListening = false; if (micBtn) micBtn.textContent = 'Mic'; };
+            webmcpRecognition.start();
+        }
+
+        initWebMCPVoice();
         registerWebMCP();
         initTheme();
     </script>
@@ -2486,17 +2562,20 @@ var templates = map[string]string{
             font-family: 'Outfit', sans-serif;
             text-align: left;
             color: var(--text-main);
-            /* Let tall slides (e.g. large diagrams) scroll instead of clipping. */
-            top: 0 !important;
+        }
+        /* Only slides taller than the viewport get a scrollbar (class toggled in JS). */
+        .reveal .slides section.scrollable {
             max-height: 100vh;
             overflow-y: auto;
             overflow-x: hidden;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(168,153,132,0.45) transparent;
         }
-        /* Gruvbox scrollbar for scrollable slides */
-        .reveal .slides section::-webkit-scrollbar { width: 10px; }
-        .reveal .slides section::-webkit-scrollbar-thumb {
-            background: var(--accent-heading); border-radius: 5px;
+        .reveal .slides section.scrollable::-webkit-scrollbar { width: 6px; }
+        .reveal .slides section.scrollable::-webkit-scrollbar-thumb {
+            background: rgba(168,153,132,0.4); border-radius: 3px;
         }
+        .reveal .slides section.scrollable::-webkit-scrollbar-track { background: transparent; }
 
         .reveal h1, .reveal h2, .reveal h3, .reveal h4 {
             color: var(--accent-heading);
@@ -2659,9 +2738,18 @@ var templates = map[string]string{
             hash: true,
             slideNumber: 'c/t',
             keyboard: true,
-            center: false,          // top-align so tall slides scroll instead of clipping
             plugins: [ RevealMarkdown, RevealHighlight, RevealNotes ]
         }).then(async () => {
+            // Give a slide a scrollbar only when its content truly exceeds the viewport.
+            function updateSlideScroll() {
+                const s = Reveal.getCurrentSlide();
+                if (!s) return;
+                s.classList.remove('scrollable');
+                if (s.scrollHeight > window.innerHeight + 8) s.classList.add('scrollable');
+            }
+            window.updateSlideScroll = updateSlideScroll;
+            Reveal.on('slidechanged', updateSlideScroll);
+            Reveal.on('resize', updateSlideScroll);
             // Window-level Keyboard shortcuts (Space = Next, Shift+Space = Prev, Arrows, Esc = Exit)
             window.addEventListener('keydown', (e) => {
                 if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) {
@@ -2733,8 +2821,10 @@ var templates = map[string]string{
                 }
 
                 await renderMermaidOnCurrentSlide();
-                Reveal.on('slidechanged', async () => { await renderMermaidOnCurrentSlide(); });
+                updateSlideScroll();
+                Reveal.on('slidechanged', async () => { await renderMermaidOnCurrentSlide(); updateSlideScroll(); });
             }
+            updateSlideScroll();
         });
     </script>
 </body>
