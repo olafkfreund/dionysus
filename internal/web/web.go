@@ -2152,6 +2152,40 @@ var templates = map[string]string{
             display: flex;
             align-items: center;
             gap: 6px;
+            transition: all 0.2s ease;
+        }
+
+        .floating-theme-toggle:hover {
+            border-color: var(--accent-orange);
+        }
+
+        .floating-exit-btn {
+            position: fixed;
+            top: 16px;
+            left: 16px;
+            z-index: 9999;
+            background: rgba(0, 0, 0, 0.4);
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: #ffffff;
+            padding: 8px 16px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-family: 'Outfit', sans-serif;
+            font-size: 0.85rem;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            text-decoration: none;
+            transition: all 0.2s ease;
+        }
+
+        .floating-exit-btn:hover {
+            background: rgba(254, 128, 25, 0.8);
+            color: #282828;
+            border-color: var(--accent-orange);
+            transform: translateY(-1px);
         }
 
         .mermaid {
@@ -2173,6 +2207,10 @@ var templates = map[string]string{
     </style>
 </head>
 <body>
+    <a href="/dashboard" class="floating-exit-btn" title="Exit Presentation (Esc)">
+        <svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg> Exit Deck
+    </a>
+
     <button class="floating-theme-toggle" onclick="toggleTheme()">
         <span id="theme-icon-container"></span> <span id="theme-text">Gruvbox Dark</span>
     </button>
@@ -2229,12 +2267,15 @@ var templates = map[string]string{
             keyboard: true,
             plugins: [ RevealMarkdown, RevealHighlight, RevealNotes ]
         }).then(async () => {
-            // Window-level Keyboard shortcuts (Space = Next, Shift+Space = Prev, Arrows)
+            // Window-level Keyboard shortcuts (Space = Next, Shift+Space = Prev, Arrows, Esc = Exit)
             window.addEventListener('keydown', (e) => {
                 if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable) {
                     return;
                 }
-                if (e.code === 'Space' || e.key === ' ' || e.code === 'ArrowRight' || e.code === 'PageDown') {
+                if (e.code === 'Escape') {
+                    e.preventDefault();
+                    window.location.href = '/dashboard';
+                } else if (e.code === 'Space' || e.key === ' ' || e.code === 'ArrowRight' || e.code === 'PageDown') {
                     e.preventDefault();
                     if (e.shiftKey) {
                         Reveal.prev();
