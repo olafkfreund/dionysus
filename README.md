@@ -11,6 +11,8 @@
 
 ## Features
 
+- **Built-in Model Context Protocol (MCP) Server**: Full JSON-RPC 2.0 MCP server for AI agents (Antigravity, Claude, Cursor) to list, create, view, update, and delete presentations programmatically over HTTP (`/mcp`).
+- **Dedicated System Settings Page**: Manage MCP Server toggles, API Key generation, client JSON configuration snippets, and GitHub OAuth2 SSO integration settings inside the portal (`/settings`).
 - **Gruvbox Dark & Light Themes**: Minimalist theme system with persistent theme switching and clean monochrome SVG iconography.
 - **Monaco Markdown Editor**: Integrated live code editor with syntax highlighting, auto-completion, line numbers, and instant preview/save.
 - **User Accounts & Management**: Native email/password authentication, user management portal, plus optional GitHub OAuth2 integration.
@@ -28,9 +30,11 @@
 graph TD
     ClientWeb[Web Browser / Monaco Editor] <-->|HTTP API / Web View| GoServer[Dionysus Server]
     ClientSSH[SSH Client / Terminal TUI] <-->|SSH Protocol| GoServer
+    AIAgent[AI Agent: Antigravity / Claude / Cursor] <-->|MCP JSON-RPC 2.0 /mcp| GoServer
     
     subgraph GoServer [Dionysus Server]
         HTTPHandler[HTTP Server, Monaco API & Auth]
+        MCPServer[Built-in MCP Server Engine]
         SSHHandler[SSH Server / Wish / Bubble Tea]
         GitSync[Git Repository Sync Engine]
         Importer[PPTX & Google Slides Importer]
@@ -39,7 +43,7 @@ graph TD
 
     GitSync <-->|Clones / Auto-Pulls| Repos[Git Repositories]
     Importer <-->|Parses| Uploads[Uploaded PPTX & Google Slides]
-    DB <-->|Stores Users & Decks| SQLite[(SQLite Database)]
+    DB <-->|Stores Users, Settings & Decks| SQLite[(SQLite Database)]
 ```
 
 ---

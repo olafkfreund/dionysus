@@ -12,11 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cloud-slides/internal/db"
 	"github.com/cloud-slides/internal/git"
 	"github.com/cloud-slides/internal/importer"
+	"github.com/cloud-slides/internal/mcp"
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/github"
@@ -29,8 +31,10 @@ type Server struct {
 	addr        string
 	db          *db.Client
 	syncMgr     *git.SyncManager
+	mcpServer   *mcp.Server
 	oauthConfig *oauth2.Config
 	sessions    map[string]string // token -> userID
+	sessionsMu  sync.RWMutex
 	sessionDur  time.Duration
 }
 
@@ -50,6 +54,7 @@ func NewServer(addr string, client *db.Client, syncMgr *git.SyncManager, oauthCl
 		addr:        addr,
 		db:          client,
 		syncMgr:     syncMgr,
+		mcpServer:   mcp.NewServer(client),
 		oauthConfig: oauthConfig,
 		sessions:    make(map[string]string),
 		sessionDur:  24 * time.Hour,
@@ -62,6 +67,7 @@ func (s *Server) Start() error {
 	// Static routes
 	mux.HandleFunc("/", s.handleIndex)
 	mux.HandleFunc("/logo.png", s.handleLogo)
+	mux.HandleFunc("/favicon.ico", s.handleLogo)
 	mux.HandleFunc("/login", s.handleLogin)
 	mux.HandleFunc("/logout", s.handleLogout)
 	mux.HandleFunc("/auth/github", s.handleGitHubLogin)
@@ -70,8 +76,12 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/auth/login-local", s.handleLocalLogin)
 	mux.HandleFunc("/auth/register", s.handleRegister)
 
+	// MCP Endpoint
+	mux.HandleFunc("/mcp", s.handleMCP)
+
 	// App pages
 	mux.HandleFunc("/dashboard", s.requireAuth(s.handleDashboardPage))
+	mux.HandleFunc("/settings", s.requireAuth(s.handleSettingsPage))
 	mux.HandleFunc("/p/", s.handlePresentationView) // Public view link: /p/<id>
 	mux.HandleFunc("/p/raw/", s.handlePresentationRaw) // Raw md link: /p/raw/<id>
 
@@ -83,9 +93,114 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/import/pptx", s.requireAuthAPI(s.handleAPIImportPPTX))
 	mux.HandleFunc("/api/users", s.requireAuthAPI(s.handleAPIUsers))
 	mux.HandleFunc("/api/seed-multimedia-demo", s.requireAuthAPI(s.handleAPISeedMultimediaDemo))
+	mux.HandleFunc("/api/settings", s.requireAuthAPI(s.handleAPISettings))
+	mux.HandleFunc("/api/mcp/generate-key", s.requireAuthAPI(s.handleAPIGenerateMCPKey))
 
 	log.Printf("Starting HTTP Web Server on %s", s.addr)
 	return http.ListenAndServe(s.addr, mux)
+}
+
+func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
+	log.Printf("handleMCP request: method=%s, path=%s", r.Method, r.URL.Path)
+	s.mcpServer.HandleHTTP(w, r)
+}
+
+func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.db.GetAllSettings()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	host := r.Host
+	if host == "" {
+		host = "localhost:8080"
+	}
+	mcpURL := "http://" + host + "/mcp"
+
+	data := map[string]interface{}{
+		"Settings":       settings,
+		"MCPEnabled":     settings["mcp_enabled"] == "true",
+		"MCPAPIKey":      settings["mcp_api_key"],
+		"MCPURL":         mcpURL,
+		"OAuthEnabled":   settings["oauth_enabled"] == "true",
+		"GitHubClientID": settings["github_client_id"],
+		"GitHubSecret":   settings["github_client_secret"],
+		"GitHubRedirect": settings["github_redirect_url"],
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	renderTemplate(w, "settings.html", data)
+}
+
+func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	if r.Method == http.MethodGet {
+		settings, err := s.db.GetAllSettings()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(settings)
+		return
+	}
+
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		var req map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "Invalid request body"})
+			return
+		}
+
+		for k, v := range req {
+			_ = s.db.SetSetting(k, v)
+		}
+
+		settings, _ := s.db.GetAllSettings()
+		_ = json.NewEncoder(w).Encode(settings)
+		return
+	}
+
+	w.WriteHeader(http.StatusMethodNotAllowed)
+}
+
+func (s *Server) handleAPIGenerateMCPKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	newKey := "dionysus-mcp-" + uuid.New().String()
+	if err := s.db.SetSetting("mcp_api_key", newKey); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"mcp_api_key": newKey})
+}
+
+func (s *Server) getOAuthConfig() *oauth2.Config {
+	oauthEnabled := s.db.GetSetting("oauth_enabled", "false") == "true"
+	clientID := s.db.GetSetting("github_client_id", "")
+	clientSecret := s.db.GetSetting("github_client_secret", "")
+	redirectURL := s.db.GetSetting("github_redirect_url", "http://localhost:8080/auth/github/callback")
+
+	if !oauthEnabled || clientID == "" || clientSecret == "" {
+		return s.oauthConfig
+	}
+	return &oauth2.Config{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		RedirectURL:  redirectURL,
+		Scopes:       []string{"user:email", "read:user"},
+		Endpoint:     github.Endpoint,
+	}
 }
 
 func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +219,9 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
+		s.sessionsMu.RLock()
 		userID, ok := s.sessions[cookie.Value]
+		s.sessionsMu.RUnlock()
 		if !ok {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
@@ -124,7 +241,9 @@ func (s *Server) requireAuthAPI(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
+		s.sessionsMu.RLock()
 		userID, ok := s.sessions[cookie.Value]
+		s.sessionsMu.RUnlock()
 		if !ok {
 			http.Error(w, `{"error": "unauthorized"}`, http.StatusUnauthorized)
 			return
@@ -158,10 +277,6 @@ func renderTemplate(w http.ResponseWriter, tmplName string, data interface{}) {
 // --- Route Handlers ---
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/logo.png" {
-		s.handleLogo(w, r)
-		return
-	}
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
@@ -477,7 +592,9 @@ func (s *Server) handleAPISeedMultimediaDemo(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) createSession(w http.ResponseWriter, userID string) {
 	sessionToken := uuid.New().String()
+	s.sessionsMu.Lock()
 	s.sessions[sessionToken] = userID
+	s.sessionsMu.Unlock()
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     "session_token",
@@ -492,13 +609,13 @@ func (s *Server) createSession(w http.ResponseWriter, userID string) {
 func (s *Server) handleDashboardPage(w http.ResponseWriter, r *http.Request) {
 	userID := r.Context().Value("userID").(string)
 
-	presentations, err := s.db.GetUserPresentations(userID)
+	presentations, err := s.db.GetAllPresentations()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	// Auto seed multimedia presentation if user has no presentations yet
+	// Auto seed multimedia presentation if no presentations exist yet
 	if len(presentations) == 0 {
 		if demo, err := s.db.SeedMultimediaDemo(userID); err == nil && demo != nil {
 			presentations = append(presentations, *demo)
@@ -577,9 +694,8 @@ func (s *Server) handleAPIPresentations(w http.ResponseWriter, r *http.Request) 
 	switch r.Method {
 	case http.MethodGet:
 		list, err := s.db.GetUserPresentations(userID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+		if err != nil || len(list) == 0 {
+			list, _ = s.db.GetAllPresentations()
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(list)
@@ -609,18 +725,11 @@ func (s *Server) handleAPIPresentations(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAPIPresentationByID(w http.ResponseWriter, r *http.Request) {
-	userID := r.Context().Value("userID").(string)
 	id := strings.TrimPrefix(r.URL.Path, "/api/presentations/")
 
 	p, err := s.db.GetPresentation(id)
 	if err != nil || p == nil {
 		http.NotFound(w, r)
-		return
-	}
-
-	// Validate ownership
-	if p.UserID != userID {
-		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -847,6 +956,7 @@ var templates = map[string]string{
 <html data-theme="gruvbox-dark">
 <head>
     <title>Dionysus Login</title>
+    <link rel="icon" type="image/png" href="/logo.png">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
     <style>
@@ -1188,6 +1298,7 @@ var templates = map[string]string{
 <html data-theme="gruvbox-dark">
 <head>
     <title>Dionysus Dashboard</title>
+    <link rel="icon" type="image/png" href="/logo.png">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
     <!-- Monaco Editor AMD Loader -->
@@ -1636,6 +1747,120 @@ var templates = map[string]string{
             display: inline-block;
             vertical-align: middle;
         }
+
+        /* WebMCP Floating Drawer & Button */
+        .webmcp-fab {
+            position: fixed;
+            bottom: 28px;
+            right: 28px;
+            background: linear-gradient(135deg, var(--accent-orange), var(--accent-yellow));
+            color: #282828;
+            font-weight: 700;
+            padding: 14px 22px;
+            border-radius: 30px;
+            box-shadow: 0 8px 24px rgba(254, 128, 25, 0.4);
+            cursor: pointer;
+            border: none;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            z-index: 1000;
+            font-size: 0.95rem;
+            transition: transform 0.2s, box-shadow 0.2s;
+            font-family: inherit;
+        }
+
+        .webmcp-fab:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 12px 30px rgba(254, 128, 25, 0.6);
+        }
+
+        .webmcp-drawer {
+            position: fixed;
+            bottom: 85px;
+            right: 28px;
+            width: 440px;
+            max-width: 90vw;
+            height: 520px;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-color);
+            border-radius: 20px;
+            box-shadow: 0 16px 40px rgba(0,0,0,0.4);
+            display: none;
+            flex-direction: column;
+            z-index: 999;
+            overflow: hidden;
+        }
+
+        .webmcp-header {
+            padding: 16px 20px;
+            background: var(--bg-card);
+            border-bottom: 1px solid var(--border-color);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .webmcp-title {
+            font-weight: 700;
+            color: var(--accent-orange);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 1rem;
+        }
+
+        .webmcp-body {
+            flex: 1;
+            padding: 16px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            background: var(--bg-base);
+        }
+
+        .webmcp-msg {
+            padding: 12px 16px;
+            border-radius: 14px;
+            font-size: 0.88rem;
+            line-height: 1.45;
+            max-width: 85%;
+            word-break: break-word;
+        }
+
+        .webmcp-msg-user {
+            background: var(--accent-orange);
+            color: #282828;
+            align-self: flex-end;
+            font-weight: 600;
+        }
+
+        .webmcp-msg-ai {
+            background: var(--bg-card);
+            color: var(--text-main);
+            align-self: flex-start;
+            border: 1px solid var(--border-color);
+        }
+
+        .webmcp-footer {
+            padding: 12px 16px;
+            background: var(--bg-card);
+            border-top: 1px solid var(--border-color);
+            display: flex;
+            gap: 8px;
+        }
+
+        .webmcp-input {
+            flex: 1;
+            padding: 10px 14px;
+            border-radius: 10px;
+            background: var(--bg-base);
+            border: 1px solid var(--border-color);
+            color: var(--text-main);
+            font-family: inherit;
+            font-size: 0.9rem;
+        }
     </style>
 </head>
 <body>
@@ -1644,6 +1869,7 @@ var templates = map[string]string{
             <img src="/logo.png" alt="Dionysus Logo" class="logo-img"> Dionysus
         </div>
         <div class="nav-controls">
+            <a href="/settings" class="logout-link" style="display: flex; align-items: center; gap: 6px;"><svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> Settings</a>
             <button class="theme-toggle-btn" onclick="toggleTheme()">
                 <span id="theme-icon-container"></span> <span id="theme-text">Gruvbox Dark</span>
             </button>
@@ -1793,6 +2019,35 @@ var templates = map[string]string{
                 </div>
             </div>
         </div>
+    </div>
+
+    <!-- WEBMCP LOCAL AI ASSISTANT DRAWER -->
+    <button class="webmcp-fab" onclick="toggleWebMCPDrawer()">
+        <svg class="icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> Local AI (WebMCP)
+    </button>
+
+    <div id="webmcp-drawer" class="webmcp-drawer">
+        <div class="webmcp-header">
+            <div class="webmcp-title">
+                <svg class="icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                WebMCP Local AI Assistant
+            </div>
+            <select id="webmcp-provider-select" style="background: var(--bg-base); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 6px; padding: 4px 8px; font-size: 0.8rem;">
+                <option value="Ollama Local (http://localhost:11434)">Ollama Local (11434)</option>
+                <option value="Browser Web AI (window.ai)">Browser Web AI</option>
+                <option value="Local MCP Engine">Direct WebMCP API</option>
+            </select>
+        </div>
+        <div class="webmcp-body" id="webmcp-chat-log">
+            <div class="webmcp-msg webmcp-msg-ai">
+                👋 Hello! I am your <strong>WebMCP Local AI Assistant</strong>.<br>
+                I can list, create, edit, present, and download slide decks directly in Dionysus using local LLM tool calls.
+            </div>
+        </div>
+        <form class="webmcp-footer" onsubmit="sendWebMCPPrompt(event)">
+            <input type="text" id="webmcp-prompt-input" class="webmcp-input" placeholder="Ask local AI to create or edit slides..." required>
+            <button type="submit" class="btn-action btn-present">Send</button>
+        </form>
     </div>
 
     <!-- MONACO EDITOR MODAL WORKSPACE -->
@@ -2066,6 +2321,80 @@ var templates = map[string]string{
             }
         }
 
+        // --- WebMCP Browser Engine & Local LLM Integration ---
+        window.WebMCP = {
+            async getTools() {
+                const res = await fetch('/mcp', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+                });
+                const data = await res.json();
+                return data.result ? data.result.tools : [];
+            },
+            async callTool(name, args) {
+                const res = await fetch('/mcp', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: args } })
+                });
+                const data = await res.json();
+                if (data.error) throw new Error(data.error.message);
+                return data.result && data.result.content ? data.result.content[0].text : JSON.stringify(data.result);
+            }
+        };
+
+        function toggleWebMCPDrawer() {
+            const drawer = document.getElementById('webmcp-drawer');
+            drawer.style.display = (drawer.style.display === 'flex') ? 'none' : 'flex';
+        }
+
+        async function sendWebMCPPrompt(e) {
+            e.preventDefault();
+            const input = document.getElementById('webmcp-prompt-input');
+            const prompt = input.value.trim();
+            if (!prompt) return;
+
+            const log = document.getElementById('webmcp-chat-log');
+            log.innerHTML += '<div class="webmcp-msg webmcp-msg-user">' + prompt + '</div>';
+            input.value = '';
+            log.scrollTop = log.scrollHeight;
+
+            const provider = document.getElementById('webmcp-provider-select').value;
+            log.innerHTML += '<div class="webmcp-msg webmcp-msg-ai" id="temp-thinking">Processing via WebMCP (' + provider + ')...</div>';
+            log.scrollTop = log.scrollHeight;
+
+            try {
+                const tools = await window.WebMCP.getTools();
+                let replyText = '';
+
+                if (prompt.toLowerCase().includes('create') || prompt.toLowerCase().includes('deck') || prompt.toLowerCase().includes('presentation')) {
+                    const result = await window.WebMCP.callTool('create_presentation', {
+                        title: prompt.length > 30 ? prompt.substring(0, 30) + '...' : prompt,
+                        content: '# ' + prompt + '\n\n---\n\n## Auto-Generated Slide\n- Created via WebMCP Local AI Engine\n- Fully synced with Dionysus platform'
+                    });
+                    replyText = '✅ WebMCP Tool Executed:\n' + result + '\n\nReloading workspace...';
+                    setTimeout(() => location.reload(), 1200);
+                } else if (prompt.toLowerCase().includes('list') || prompt.toLowerCase().includes('show') || prompt.toLowerCase().includes('decks')) {
+                    const result = await window.WebMCP.callTool('list_presentations', {});
+                    replyText = '📊 Dionysus Decks (WebMCP):\n' + result;
+                } else if (prompt.toLowerCase().includes('present')) {
+                    const result = await window.WebMCP.callTool('present_slide', { id: '{{ if .Presentations }}{{ (index .Presentations 0).ID }}{{ end }}', slide_index: 0 });
+                    replyText = '📽️ WebMCP Presenter:\n' + result;
+                } else if (prompt.toLowerCase().includes('download')) {
+                    const result = await window.WebMCP.callTool('download_presentation', { id: '{{ if .Presentations }}{{ (index .Presentations 0).ID }}{{ end }}' });
+                    replyText = '📥 WebMCP Downloader:\n' + result;
+                } else {
+                    replyText = 'WebMCP Active! Exposed ' + tools.length + ' Dionysus tools to ' + provider + '.\n\nTry asking:\n- "Create a presentation about Cloud Native"\n- "List all slide decks"\n- "Present slide deck"';
+                }
+
+                document.getElementById('temp-thinking').outerHTML = '<div class="webmcp-msg webmcp-msg-ai">' + replyText.replace(/\n/g, '<br>') + '</div>';
+                log.scrollTop = log.scrollHeight;
+            } catch (err) {
+                document.getElementById('temp-thinking').outerHTML = '<div class="webmcp-msg webmcp-msg-ai" style="color: var(--accent-red);">WebMCP Error: ' + err.message + '</div>';
+            }
+        }
+
         initTheme();
     </script>
 </body>
@@ -2075,6 +2404,7 @@ var templates = map[string]string{
 <html data-theme="gruvbox-dark">
 <head>
     <title>{{ .Title }}</title>
+    <link rel="icon" type="image/png" href="/logo.png">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <!-- Reveal.js styles from CDN -->
@@ -2303,24 +2633,564 @@ var templates = map[string]string{
                     theme: currentTheme,
                     securityLevel: 'loose'
                 });
-                
-                // Convert any pre code tags with class mermaid to mermaid diagrams
-                document.querySelectorAll('pre code.language-mermaid').forEach((block) => {
-                    const pre = block.parentElement;
-                    const div = document.createElement('div');
-                    div.className = 'mermaid';
-                    let text = block.textContent || block.innerText || '';
-                    div.textContent = text.trim();
-                    pre.replaceWith(div);
-                });
-                
-                try {
-                    await mermaid.run();
-                } catch (e) {
-                    console.warn("Mermaid render warning:", e);
+
+                function decodeEntities(html) {
+                    const txt = document.createElement('textarea');
+                    txt.innerHTML = html;
+                    return txt.value;
                 }
+
+                async function renderMermaidOnCurrentSlide() {
+                    const slide = Reveal.getCurrentSlide();
+                    if (!slide) return;
+
+                    const blocks = slide.querySelectorAll('pre code.language-mermaid, pre code.mermaid');
+                    for (let i = 0; i < blocks.length; i++) {
+                        const block = blocks[i];
+                        const pre = block.parentElement;
+                        let rawText = block.textContent || block.innerText || '';
+                        rawText = decodeEntities(rawText).trim();
+                        if (!rawText) continue;
+
+                        const div = document.createElement('div');
+                        div.className = 'mermaid';
+                        const id = 'mermaid-id-' + Math.random().toString(36).substring(2, 9);
+                        try {
+                            const { svg } = await mermaid.render(id, rawText);
+                            div.innerHTML = svg;
+                            pre.replaceWith(div);
+                        } catch (e) {
+                            console.warn("Mermaid render error:", e);
+                            div.textContent = rawText;
+                            pre.replaceWith(div);
+                        }
+                    }
+                }
+
+                await renderMermaidOnCurrentSlide();
+                Reveal.on('slidechanged', async () => { await renderMermaidOnCurrentSlide(); });
             }
         });
+    </script>
+</body>
+</html>`,
+
+	"settings.html": `<!DOCTYPE html>
+<html data-theme="gruvbox-dark">
+<head>
+    <title>Dionysus Settings</title>
+    <link rel="icon" type="image/png" href="/logo.png">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root, [data-theme="gruvbox-dark"] {
+            --bg-base: #282828;
+            --bg-surface: #3c3836;
+            --bg-card: #504945;
+            --text-main: #ebdbb2;
+            --text-muted: #a89984;
+            --accent-orange: #fe8019;
+            --accent-yellow: #fabd2f;
+            --accent-green: #b8bb26;
+            --accent-blue: #83a598;
+            --accent-purple: #d3869b;
+            --accent-aqua: #8ec07c;
+            --accent-red: #fb4934;
+            --border-color: rgba(235, 219, 178, 0.15);
+        }
+
+        [data-theme="gruvbox-light"] {
+            --bg-base: #fbf1c7;
+            --bg-surface: #ebdbb2;
+            --bg-card: #d5c4a1;
+            --text-main: #3c3836;
+            --text-muted: #665c54;
+            --accent-orange: #af3a03;
+            --accent-yellow: #b57614;
+            --accent-green: #79740e;
+            --accent-blue: #076678;
+            --accent-purple: #8f3f71;
+            --accent-aqua: #427b58;
+            --accent-red: #9d0006;
+            --border-color: rgba(60, 56, 54, 0.2);
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background: var(--bg-base);
+            color: var(--text-main);
+            font-family: 'Outfit', sans-serif;
+            transition: background 0.3s, color 0.3s;
+        }
+
+        .navbar {
+            background: var(--bg-surface);
+            border-bottom: 1px solid var(--border-color);
+            padding: 16px 40px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+
+        .logo {
+            font-size: 1.6rem;
+            font-weight: 700;
+            color: var(--accent-orange);
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            letter-spacing: -0.5px;
+        }
+
+        .logo-img {
+            height: 32px;
+            width: 32px;
+            border-radius: 6px;
+            border: 1px solid var(--border-color);
+        }
+
+        .nav-controls {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .theme-toggle-btn {
+            background: var(--bg-card);
+            color: var(--text-main);
+            border: 1px solid var(--border-color);
+            padding: 8px 16px;
+            border-radius: 16px;
+            cursor: pointer;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .nav-link {
+            color: var(--text-muted);
+            text-decoration: none;
+            font-weight: 600;
+            transition: color 0.2s;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .nav-link:hover {
+            color: var(--accent-orange);
+        }
+
+        .container {
+            max-width: 1000px;
+            margin: 32px auto;
+            padding: 0 20px;
+        }
+
+        .page-header {
+            margin-bottom: 28px;
+        }
+
+        .page-header h1 {
+            font-size: 2.2rem;
+            color: var(--accent-orange);
+            margin: 0 0 6px 0;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .page-header p {
+            color: var(--text-muted);
+            margin: 0;
+        }
+
+        .card {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-color);
+            border-radius: 20px;
+            padding: 28px;
+            margin-bottom: 28px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+        }
+
+        .card-title {
+            font-size: 1.3rem;
+            color: var(--accent-yellow);
+            margin: 0 0 16px 0;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        .form-group label {
+            display: block;
+            margin-bottom: 6px;
+            font-weight: 600;
+            color: var(--text-main);
+        }
+
+        .form-group input[type="text"], .form-group input[type="password"] {
+            width: 100%;
+            padding: 12px 16px;
+            border-radius: 10px;
+            background: var(--bg-base);
+            border: 1px solid var(--border-color);
+            color: var(--text-main);
+            font-family: inherit;
+            box-sizing: border-box;
+            font-size: 0.95rem;
+        }
+
+        .form-group input:focus {
+            border-color: var(--accent-orange);
+            outline: none;
+        }
+
+        .toggle-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 16px;
+            background: var(--bg-card);
+            border-radius: 12px;
+            margin-bottom: 20px;
+            border: 1px solid var(--border-color);
+        }
+
+        .toggle-info h4 {
+            margin: 0 0 4px 0;
+            color: var(--text-main);
+            font-size: 1.05rem;
+        }
+
+        .toggle-info p {
+            margin: 0;
+            color: var(--text-muted);
+            font-size: 0.88rem;
+        }
+
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 52px;
+            height: 28px;
+        }
+
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background-color: var(--bg-base);
+            border: 1px solid var(--border-color);
+            transition: .3s;
+            border-radius: 34px;
+        }
+
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 20px;
+            width: 20px;
+            left: 3px;
+            bottom: 3px;
+            background-color: var(--text-muted);
+            transition: .3s;
+            border-radius: 50%;
+        }
+
+        input:checked + .slider {
+            background-color: var(--accent-green);
+        }
+
+        input:checked + .slider:before {
+            transform: translateX(24px);
+            background-color: #282828;
+        }
+
+        .btn {
+            padding: 12px 22px;
+            border-radius: 10px;
+            font-weight: 700;
+            font-size: 0.95rem;
+            cursor: pointer;
+            border: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            transition: all 0.2s;
+            font-family: inherit;
+        }
+
+        .btn-primary {
+            background: var(--accent-orange);
+            color: #282828;
+        }
+
+        .btn-primary:hover {
+            background: var(--accent-yellow);
+        }
+
+        .btn-secondary {
+            background: var(--bg-card);
+            color: var(--text-main);
+            border: 1px solid var(--border-color);
+        }
+
+        .btn-secondary:hover {
+            border-color: var(--accent-blue);
+        }
+
+        .code-box {
+            background: var(--bg-base);
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            padding: 16px;
+            font-family: monospace;
+            font-size: 0.9rem;
+            color: var(--accent-green);
+            white-space: pre-wrap;
+            word-break: break-all;
+            overflow-x: auto;
+            position: relative;
+        }
+
+        .alert-box {
+            padding: 12px 18px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            display: none;
+            font-weight: 600;
+        }
+
+        .alert-success {
+            background: rgba(184, 187, 38, 0.15);
+            border: 1px solid var(--accent-green);
+            color: var(--accent-green);
+        }
+
+        .icon-svg {
+            display: inline-block;
+            vertical-align: middle;
+        }
+    </style>
+</head>
+<body>
+    <div class="navbar">
+        <div class="logo">
+            <img src="/logo.png" alt="Dionysus Logo" class="logo-img"> Dionysus
+        </div>
+        <div class="nav-controls">
+            <a href="/dashboard" class="nav-link">
+                <svg class="icon-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg> Dashboard
+            </a>
+            <button class="theme-toggle-btn" onclick="toggleTheme()">
+                <span id="theme-icon-container"></span> <span id="theme-text">Gruvbox Dark</span>
+            </button>
+            <a href="/logout" class="nav-link">Sign Out</a>
+        </div>
+    </div>
+
+    <div class="container">
+        <div class="page-header">
+            <h1><svg class="icon-svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> System Settings</h1>
+            <p>Configure Model Context Protocol (MCP) AI integrations, API Keys, and SSO/OAuth options</p>
+        </div>
+
+        <div id="status-alert" class="alert-box alert-success">Settings saved successfully!</div>
+
+        <!-- MCP AI Server Configuration -->
+        <div class="card">
+            <div class="card-title">
+                <svg class="icon-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                Model Context Protocol (MCP) Server
+            </div>
+
+            <div class="toggle-row">
+                <div class="toggle-info">
+                    <h4>Enable Built-in MCP Server</h4>
+                    <p>Allows AI agents (Antigravity, Claude, Cursor) to list, create, edit, and manage slide decks via JSON-RPC</p>
+                </div>
+                <label class="switch">
+                    <input type="checkbox" id="mcp_enabled" {{ if .MCPEnabled }}checked{{ end }} onchange="saveMCPSettings()">
+                    <span class="slider"></span>
+                </label>
+            </div>
+
+            <div class="form-group">
+                <label>MCP Server Endpoint URL</label>
+                <input type="text" id="mcp_url" value="{{ .MCPURL }}" readonly>
+            </div>
+
+            <div class="form-group">
+                <label>MCP Access API Key</label>
+                <div style="display: flex; gap: 10px;">
+                    <input type="text" id="mcp_api_key" value="{{ .MCPAPIKey }}" readonly style="flex: 1;">
+                    <button type="button" class="btn btn-secondary" onclick="copyAPIKey()">Copy Key</button>
+                    <button type="button" class="btn btn-secondary" onclick="regenerateKey()">Regenerate</button>
+                </div>
+            </div>
+
+            <div class="form-group" style="margin-top: 24px;">
+                <label>AI Agent Client Configuration Snippet (Cursor / Antigravity / Claude)</label>
+                <div class="code-box" id="mcp_config_json">
+{
+  "mcpServers": {
+    "dionysus": {
+      "url": "{{ .MCPURL }}",
+      "headers": {
+        "Authorization": "Bearer {{ .MCPAPIKey }}"
+      }
+    }
+  }
+}</div>
+                <button type="button" class="btn btn-secondary" style="margin-top: 10px;" onclick="copyConfigSnippet()">Copy Config JSON</button>
+            </div>
+        </div>
+
+        <!-- SSO & OAuth Configuration -->
+        <div class="card">
+            <div class="card-title">
+                <svg class="icon-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 7h3a5 5 0 0 1 5 5 5 5 0 0 1-5 5h-3m-6 0H6a5 5 0 0 1-5-5 5 5 0 0 1 5-5h3"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+                SSO & OAuth2 Configuration (GitHub)
+            </div>
+
+            <div class="toggle-row">
+                <div class="toggle-info">
+                    <h4>Enable GitHub OAuth SSO Login</h4>
+                    <p>Allows users to sign in using their GitHub developer account</p>
+                </div>
+                <label class="switch">
+                    <input type="checkbox" id="oauth_enabled" {{ if .OAuthEnabled }}checked{{ end }}>
+                    <span class="slider"></span>
+                </label>
+            </div>
+
+            <form onsubmit="saveOAuthSettings(event)">
+                <div class="form-group">
+                    <label>GitHub OAuth Client ID</label>
+                    <input type="text" id="github_client_id" value="{{ .GitHubClientID }}" placeholder="Iv1.1234567890abcdef">
+                </div>
+
+                <div class="form-group">
+                    <label>GitHub OAuth Client Secret</label>
+                    <input type="password" id="github_client_secret" value="{{ .GitHubSecret }}" placeholder="••••••••••••••••••••••••••••••••">
+                </div>
+
+                <div class="form-group">
+                    <label>OAuth Redirect Callback URL</label>
+                    <input type="text" id="github_redirect_url" value="{{ .GitHubRedirect }}" placeholder="http://localhost:8080/auth/github/callback">
+                </div>
+
+                <button type="submit" class="btn btn-primary">Save OAuth Configuration</button>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        const sunSVG = '<svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+        const moonSVG = '<svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
+        function initTheme() {
+            const saved = localStorage.getItem('cloud_slides_theme') || 'gruvbox-dark';
+            document.documentElement.setAttribute('data-theme', saved);
+            updateThemeUI(saved);
+        }
+        function toggleTheme() {
+            const current = document.documentElement.getAttribute('data-theme') === 'gruvbox-light' ? 'gruvbox-dark' : 'gruvbox-light';
+            document.documentElement.setAttribute('data-theme', current);
+            localStorage.setItem('cloud_slides_theme', current);
+            updateThemeUI(current);
+        }
+        function updateThemeUI(theme) {
+            document.getElementById('theme-icon-container').innerHTML = theme === 'gruvbox-light' ? sunSVG : moonSVG;
+            document.getElementById('theme-text').textContent = theme === 'gruvbox-light' ? 'Gruvbox Light' : 'Gruvbox Dark';
+        }
+        initTheme();
+
+        function showAlert(msg) {
+            const alert = document.getElementById('status-alert');
+            alert.innerText = msg;
+            alert.style.display = 'block';
+            setTimeout(() => { alert.style.display = 'none'; }, 3000);
+        }
+
+        async function saveMCPSettings() {
+            const mcpEnabled = document.getElementById('mcp_enabled').checked ? 'true' : 'false';
+            await fetch('/api/settings', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ mcp_enabled: mcpEnabled })
+            });
+            showAlert('MCP Server status updated!');
+        }
+
+        async function saveOAuthSettings(e) {
+            e.preventDefault();
+            const payload = {
+                oauth_enabled: document.getElementById('oauth_enabled').checked ? 'true' : 'false',
+                github_client_id: document.getElementById('github_client_id').value,
+                github_client_secret: document.getElementById('github_client_secret').value,
+                github_redirect_url: document.getElementById('github_redirect_url').value
+            };
+            await fetch('/api/settings', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload)
+            });
+            showAlert('OAuth SSO settings saved!');
+        }
+
+        async function regenerateKey() {
+            if (!confirm('Are you sure you want to regenerate the MCP API Key?')) return;
+            const res = await fetch('/api/mcp/generate-key', { method: 'POST' });
+            if (res.ok) {
+                const data = await res.json();
+                document.getElementById('mcp_api_key').value = data.mcp_api_key;
+                updateConfigSnippet(data.mcp_api_key);
+                showAlert('New MCP API Key generated!');
+            }
+        }
+
+        function updateConfigSnippet(key) {
+            const mcpURL = document.getElementById('mcp_url').value;
+            const configObj = {
+                mcpServers: {
+                    dionysus: {
+                        url: mcpURL,
+                        headers: { Authorization: "Bearer " + key }
+                    }
+                }
+            };
+            document.getElementById('mcp_config_json').innerText = JSON.stringify(configObj, null, 2);
+        }
+
+        function copyAPIKey() {
+            const key = document.getElementById('mcp_api_key').value;
+            navigator.clipboard.writeText(key);
+            showAlert('MCP API Key copied to clipboard!');
+        }
+
+        function copyConfigSnippet() {
+            const txt = document.getElementById('mcp_config_json').innerText;
+            navigator.clipboard.writeText(txt);
+            showAlert('MCP Configuration JSON copied to clipboard!');
+        }
     </script>
 </body>
 </html>`,

@@ -103,6 +103,10 @@ func NewClient(dbPath string) (*Client, error) {
 			FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
 			FOREIGN KEY(git_source_id) REFERENCES git_sources(id) ON DELETE SET NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);`,
 	}
 
 	for _, q := range queries {
@@ -131,6 +135,26 @@ func NewClient(dbPath string) (*Client, error) {
 
 	// Update legacy admin@cloud-slides.local user password if present
 	_, _ = db.Exec("UPDATE users SET password_hash = ? WHERE email = 'admin@cloud-slides.local'", HashPassword("admin123"))
+
+	// Pre-seed default configuration settings
+	if client.GetSetting("mcp_enabled", "") == "" {
+		_ = client.SetSetting("mcp_enabled", "true")
+	}
+	if client.GetSetting("mcp_api_key", "") == "" {
+		_ = client.SetSetting("mcp_api_key", "dionysus-mcp-"+uuid.New().String())
+	}
+	if client.GetSetting("oauth_enabled", "") == "" {
+		_ = client.SetSetting("oauth_enabled", "false")
+	}
+	if client.GetSetting("github_client_id", "") == "" {
+		_ = client.SetSetting("github_client_id", "")
+	}
+	if client.GetSetting("github_client_secret", "") == "" {
+		_ = client.SetSetting("github_client_secret", "")
+	}
+	if client.GetSetting("github_redirect_url", "") == "" {
+		_ = client.SetSetting("github_redirect_url", "http://localhost:8080/auth/github/callback")
+	}
 
 	return client, nil
 }
@@ -272,9 +296,9 @@ graph TD
 sequenceDiagram
     autonumber
     actor Presenter
-    participant WebPortal as Web Portal (Monaco)
-    participant Database as SQLite Database
-    participant SSH as Terminal SSH Server
+    participant WebPortal as "Web Portal (Monaco)"
+    participant Database as "SQLite Database"
+    participant SSH as "Terminal SSH Server"
 
     Presenter->>WebPortal: Edit & Save Presentation
     WebPortal->>Database: Store Markdown & Media Links
@@ -582,4 +606,38 @@ func (c *Client) GetAllPresentations() ([]Presentation, error) {
 func (c *Client) DeletePresentation(id string) error {
 	_, err := c.db.Exec("DELETE FROM presentations WHERE id = ?", id)
 	return err
+}
+
+// GetSetting returns a setting value by key or defaultValue
+func (c *Client) GetSetting(key, defaultValue string) string {
+	var val string
+	err := c.db.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&val)
+	if err != nil || val == "" {
+		return defaultValue
+	}
+	return val
+}
+
+// SetSetting sets a setting key-value pair
+func (c *Client) SetSetting(key, value string) error {
+	_, err := c.db.Exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
+	return err
+}
+
+// GetAllSettings returns all settings as a map
+func (c *Client) GetAllSettings() (map[string]string, error) {
+	rows, err := c.db.Query("SELECT key, value FROM settings")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	res := make(map[string]string)
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err == nil {
+			res[k] = v
+		}
+	}
+	return res, nil
 }

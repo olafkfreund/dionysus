@@ -191,3 +191,69 @@ func TestAPIPresentationCRUD(t *testing.T) {
 		t.Fatalf("expected 200 OK from DELETE /api/presentations/:id, got %d", wDelete.Code)
 	}
 }
+
+func TestSettingsPageAndAPI(t *testing.T) {
+	server, client, tmpDir := setupTestServer(t)
+	defer os.RemoveAll(tmpDir)
+	defer client.Close()
+
+	// 1. Test GET /settings page
+	reqSettings := httptest.NewRequest(http.MethodGet, "/settings", nil)
+	wSettings := httptest.NewRecorder()
+	server.handleSettingsPage(wSettings, reqSettings)
+
+	if wSettings.Code != http.StatusOK {
+		t.Fatalf("expected status 200 from GET /settings, got %d", wSettings.Code)
+	}
+	body := wSettings.Body.String()
+	if !strings.Contains(body, "Model Context Protocol (MCP) Server") || !strings.Contains(body, "OAuth2 Configuration") {
+		t.Fatalf("settings page missing required title sections")
+	}
+
+	// 2. Test GET /api/settings
+	reqAPIGet := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	wAPIGet := httptest.NewRecorder()
+	server.handleAPISettings(wAPIGet, reqAPIGet)
+
+	if wAPIGet.Code != http.StatusOK {
+		t.Fatalf("expected status 200 from GET /api/settings, got %d", wAPIGet.Code)
+	}
+
+	var settings map[string]string
+	if err := json.Unmarshal(wAPIGet.Body.Bytes(), &settings); err != nil {
+		t.Fatalf("failed decoding settings json: %v", err)
+	}
+	if settings["mcp_enabled"] != "true" {
+		t.Fatalf("expected mcp_enabled default to be true")
+	}
+
+	// 3. Test POST /api/settings (Update OAuth and MCP settings)
+	updatePayload := `{"oauth_enabled":"true","github_client_id":"test-client-id","github_client_secret":"test-secret","github_redirect_url":"http://localhost:8080/auth/github/callback"}`
+	reqAPIPost := httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(updatePayload))
+	wAPIPost := httptest.NewRecorder()
+	server.handleAPISettings(wAPIPost, reqAPIPost)
+
+	if wAPIPost.Code != http.StatusOK {
+		t.Fatalf("expected status 200 from POST /api/settings, got %d", wAPIPost.Code)
+	}
+
+	if client.GetSetting("github_client_id", "") != "test-client-id" || client.GetSetting("oauth_enabled", "") != "true" {
+		t.Fatalf("settings were not updated in database")
+	}
+
+	// 4. Test POST /api/mcp/generate-key
+	reqGenKey := httptest.NewRequest(http.MethodPost, "/api/mcp/generate-key", nil)
+	wGenKey := httptest.NewRecorder()
+	server.handleAPIGenerateMCPKey(wGenKey, reqGenKey)
+
+	if wGenKey.Code != http.StatusOK {
+		t.Fatalf("expected status 200 from POST /api/mcp/generate-key, got %d", wGenKey.Code)
+	}
+
+	var genResp map[string]string
+	_ = json.Unmarshal(wGenKey.Body.Bytes(), &genResp)
+	if !strings.HasPrefix(genResp["mcp_api_key"], "dionysus-mcp-") {
+		t.Fatalf("generated mcp api key has invalid prefix: %s", genResp["mcp_api_key"])
+	}
+}
+
