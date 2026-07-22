@@ -115,7 +115,24 @@ func NewClient(dbPath string) (*Client, error) {
 	// Add password_hash column if missing in legacy database
 	_, _ = db.Exec("ALTER TABLE users ADD COLUMN password_hash TEXT DEFAULT ''")
 
-	return &Client{db: db}, nil
+	client := &Client{db: db}
+
+	// Pre-seed default admin user if missing
+	adminEmail := "admin@dionysus.local"
+	existingAdmin, _ := client.GetUserByEmail(adminEmail)
+	if existingAdmin == nil {
+		adminUser, err := client.CreateUserWithPassword(adminEmail, "Administrator", "admin123", "local", "admin-local-id")
+		if err == nil && adminUser != nil {
+			_, _ = client.SeedMultimediaDemo(adminUser.ID)
+		}
+	} else if existingAdmin.PasswordHash == "" {
+		_, _ = db.Exec("UPDATE users SET password_hash = ? WHERE email = ?", HashPassword("admin123"), adminEmail)
+	}
+
+	// Update legacy admin@cloud-slides.local user password if present
+	_, _ = db.Exec("UPDATE users SET password_hash = ? WHERE email = 'admin@cloud-slides.local'", HashPassword("admin123"))
+
+	return client, nil
 }
 
 // Close closes the database connection

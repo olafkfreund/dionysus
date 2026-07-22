@@ -312,22 +312,22 @@ func (s *Server) handleDemoLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	email := r.FormValue("email")
-	password := r.FormValue("password")
-
-	if email == "" || password == "" {
+	var email, password string
+	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 		var req struct {
 			Email    string `json:"email"`
 			Password string `json:"password"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
-			email = req.Email
-			password = req.Password
-		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		email = req.Email
+		password = req.Password
+	} else {
+		email = r.FormValue("email")
+		password = r.FormValue("password")
 	}
 
 	user, err := s.db.AuthenticateUser(email, password)
@@ -349,25 +349,25 @@ func (s *Server) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	email := r.FormValue("email")
-	name := r.FormValue("name")
-	password := r.FormValue("password")
-
-	if email == "" || password == "" {
+	var email, name, password string
+	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 		var req struct {
 			Email    string `json:"email"`
 			Name     string `json:"name"`
 			Password string `json:"password"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
-			email = req.Email
-			name = req.Name
-			password = req.Password
-		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		email = req.Email
+		name = req.Name
+		password = req.Password
+	} else {
+		email = r.FormValue("email")
+		name = r.FormValue("name")
+		password = r.FormValue("password")
 	}
 
 	if email == "" || password == "" {
