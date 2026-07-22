@@ -222,13 +222,13 @@ func (c *Client) GetAllUsers() ([]User, error) {
 
 // SeedMultimediaDemo creates a rich multimedia presentation with Mermaid, images, video and code
 func (c *Client) SeedMultimediaDemo(userID string) (*Presentation, error) {
-	title := "🌌 Multimedia & Diagram Demo"
-	content := `# 🌌 Cloud-Slides Multimedia Demo
+	title := "Multimedia & Diagram Demo"
+	content := `# Cloud-Slides Multimedia Demo
 ### Dynamic Markdown Presentation Platform
 
 ---
 
-## 🎨 Gruvbox Theme & Features
+## Gruvbox Theme & Features
 - **Gruvbox Dark & Light Themes**: Dynamic palette switching.
 - **Monaco Code Editor**: Live Markdown editing directly in browser.
 - **Terminal Presenter**: Seamless SSH TUI presentation support.
@@ -236,7 +236,7 @@ func (c *Client) SeedMultimediaDemo(userID string) (*Presentation, error) {
 
 ---
 
-## 📊 Interactive Mermaid Diagrams
+## Interactive Mermaid Diagrams
 
 ### Architecture Flowchart
 ` + "```mermaid" + `
@@ -249,7 +249,7 @@ graph TD
 
 ---
 
-## 🔄 Sequence Diagram
+## Sequence Diagram
 
 ` + "```mermaid" + `
 sequenceDiagram
@@ -268,7 +268,7 @@ sequenceDiagram
 
 ---
 
-## 🖼️ High-Resolution Multimedia Images
+## High-Resolution Multimedia Images
 
 ![Cloud Infrastructure & Network](https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=1200&q=80)
 
@@ -276,7 +276,7 @@ sequenceDiagram
 
 ---
 
-## 🎥 Embedded HTML5 Video
+## Embedded HTML5 Video
 
 <video controls autoplay loop muted style="width: 100%; max-height: 440px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.5);">
     <source src="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4" type="video/mp4">
@@ -285,7 +285,7 @@ sequenceDiagram
 
 ---
 
-## 💻 Live Code Block Demonstration
+## Live Code Block Demonstration
 
 ` + "```go" + `
 package main
@@ -302,7 +302,7 @@ func main() {
 
 ---
 
-## 🚀 Summary & Next Steps
+## Summary & Next Steps
 1. Switch between **Gruvbox Dark** and **Gruvbox Light** using the navbar toggle.
 2. Edit this presentation using the **Monaco Editor** in your dashboard.
 3. Present directly via **Web** or in your **Terminal** via SSH!

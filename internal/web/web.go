@@ -911,6 +911,7 @@ var templates = map[string]string{
             margin: 0 0 6px 0;
             color: var(--accent-orange);
             font-weight: 700;
+            letter-spacing: -0.5px;
         }
 
         .subtitle {
@@ -943,7 +944,7 @@ var templates = map[string]string{
 
         .auth-tab.active {
             background: var(--accent-orange);
-            color: var(--bg-base);
+            color: #282828;
         }
 
         .form-group {
@@ -1026,11 +1027,16 @@ var templates = map[string]string{
             margin-bottom: 16px;
             display: none;
         }
+
+        .icon-svg {
+            display: inline-block;
+            vertical-align: middle;
+        }
     </style>
 </head>
 <body>
     <button class="theme-toggle-btn" onclick="toggleTheme()">
-        <span id="theme-icon">🌙</span> <span id="theme-text">Gruvbox Dark</span>
+        <span id="theme-icon-container"></span> <span id="theme-text">Gruvbox Dark</span>
     </button>
 
     <div class="login-card">
@@ -1087,6 +1093,9 @@ var templates = map[string]string{
     </div>
 
     <script>
+        const sunSVG = '<svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+        const moonSVG = '<svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
         function initTheme() {
             const saved = localStorage.getItem('cloud_slides_theme') || 'gruvbox-dark';
             document.documentElement.setAttribute('data-theme', saved);
@@ -1099,7 +1108,7 @@ var templates = map[string]string{
             updateThemeUI(current);
         }
         function updateThemeUI(theme) {
-            document.getElementById('theme-icon').textContent = theme === 'gruvbox-light' ? '☀️' : '🌙';
+            document.getElementById('theme-icon-container').innerHTML = theme === 'gruvbox-light' ? sunSVG : moonSVG;
             document.getElementById('theme-text').textContent = theme === 'gruvbox-light' ? 'Gruvbox Light' : 'Gruvbox Dark';
         }
         function switchAuthTab(tab) {
@@ -1215,12 +1224,13 @@ var templates = map[string]string{
         }
 
         .logo {
-            font-size: 1.8rem;
+            font-size: 1.6rem;
             font-weight: 700;
             color: var(--accent-orange);
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 10px;
+            letter-spacing: -0.5px;
         }
 
         .nav-controls {
@@ -1275,6 +1285,9 @@ var templates = map[string]string{
         .terminal-banner-info h3 {
             margin: 0 0 6px 0;
             color: var(--accent-yellow);
+            display: flex;
+            align-items: center;
+            gap: 8px;
         }
 
         .terminal-banner-info p {
@@ -1408,6 +1421,9 @@ var templates = map[string]string{
             cursor: pointer;
             border: none;
             transition: opacity 0.2s;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
         }
 
         .btn-present {
@@ -1574,19 +1590,28 @@ var templates = map[string]string{
             font-weight: 700;
             cursor: pointer;
             transition: background 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
         }
 
         .btn-full:hover {
             background: var(--accent-yellow);
         }
+
+        .icon-svg {
+            display: inline-block;
+            vertical-align: middle;
+        }
     </style>
 </head>
 <body>
     <div class="navbar">
-        <div class="logo">🌌 Cloud-Slides</div>
+        <div class="logo">Cloud-Slides</div>
         <div class="nav-controls">
             <button class="theme-toggle-btn" onclick="toggleTheme()">
-                <span id="theme-icon">🌙</span> <span id="theme-text">Gruvbox Dark</span>
+                <span id="theme-icon-container"></span> <span id="theme-text">Gruvbox Dark</span>
             </button>
             <a href="/logout" class="logout-link">Sign Out</a>
         </div>
@@ -1595,7 +1620,7 @@ var templates = map[string]string{
     <div class="container">
         <div class="terminal-banner">
             <div class="terminal-banner-info">
-                <h3>💻 Terminal Presenter (SSH)</h3>
+                <h3><svg class="icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg> Terminal Presenter (SSH)</h3>
                 <p>Launch interactive slide deck viewer directly in your terminal</p>
             </div>
             <code class="terminal-cmd" onclick="navigator.clipboard.writeText(this.innerText); alert('Copied to clipboard!')">{{ .SSHCommand }}</code>
@@ -1609,7 +1634,7 @@ var templates = map[string]string{
             </div>
 
             <button class="btn-seed-demo" onclick="seedMultimediaDemo()">
-                ✨ Quick Create Multimedia Demo
+                <svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Create Multimedia Demo
             </button>
         </div>
 
@@ -1630,7 +1655,7 @@ var templates = map[string]string{
                     </div>
                 </div>
                 {{ else }}
-                <p style="color: var(--text-muted);">No presentations found. Click <strong>✨ Quick Create Multimedia Demo</strong> above to generate a sample deck!</p>
+                <p style="color: var(--text-muted);">No presentations found. Click <strong>Create Multimedia Demo</strong> above to generate a sample deck!</p>
                 {{ end }}
             </div>
         </div>
@@ -1646,7 +1671,7 @@ var templates = map[string]string{
 
             <div id="sub-monaco-new">
                 <p style="color: var(--text-muted); margin-bottom: 16px;">Create a new deck using the full Monaco Editor workspace.</p>
-                <button class="btn-full" onclick="openMonacoEditor(null)">🚀 Open Monaco Editor Workspace</button>
+                <button class="btn-full" onclick="openMonacoEditor(null)">Open Monaco Editor Workspace</button>
             </div>
 
             <div id="sub-git" style="display: none;">
@@ -1741,12 +1766,12 @@ var templates = map[string]string{
         <div class="monaco-modal-content">
             <div class="monaco-header">
                 <div class="monaco-header-left">
-                    <span style="font-size: 1.2rem; font-weight: 700; color: var(--accent-orange);">📝 Monaco Deck Editor</span>
+                    <span style="font-size: 1.1rem; font-weight: 700; color: var(--accent-orange);">Monaco Deck Editor</span>
                     <input type="text" id="monaco-pres-title" class="monaco-title-input" placeholder="Presentation Title...">
                 </div>
                 <div style="display: flex; gap: 12px;">
-                    <button class="btn-action btn-present" onclick="saveMonacoDeck()">💾 Save Presentation</button>
-                    <button class="btn-action btn-delete" onclick="closeMonacoEditor()">✕ Close</button>
+                    <button class="btn-action btn-present" onclick="saveMonacoDeck()">Save Presentation</button>
+                    <button class="btn-action btn-delete" onclick="closeMonacoEditor()">Close</button>
                 </div>
             </div>
             <div class="monaco-body">
@@ -1756,6 +1781,9 @@ var templates = map[string]string{
     </div>
 
     <script>
+        const sunSVG = '<svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+        const moonSVG = '<svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
         let monacoInstance = null;
         let activePresentationID = null;
 
@@ -1776,7 +1804,7 @@ var templates = map[string]string{
         }
 
         function updateThemeUI(theme) {
-            document.getElementById('theme-icon').textContent = theme === 'gruvbox-light' ? '☀️' : '🌙';
+            document.getElementById('theme-icon-container').innerHTML = theme === 'gruvbox-light' ? sunSVG : moonSVG;
             document.getElementById('theme-text').textContent = theme === 'gruvbox-light' ? 'Gruvbox Light' : 'Gruvbox Dark';
         }
 
@@ -2087,6 +2115,9 @@ var templates = map[string]string{
             font-family: 'Outfit', sans-serif;
             font-size: 0.85rem;
             font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 6px;
         }
 
         .mermaid {
@@ -2094,11 +2125,16 @@ var templates = map[string]string{
             justify-content: center;
             margin: 20px 0;
         }
+
+        .icon-svg {
+            display: inline-block;
+            vertical-align: middle;
+        }
     </style>
 </head>
 <body>
     <button class="floating-theme-toggle" onclick="toggleTheme()">
-        <span id="theme-icon">🌙</span> <span id="theme-text">Gruvbox Dark</span>
+        <span id="theme-icon-container"></span> <span id="theme-text">Gruvbox Dark</span>
     </button>
 
     <div class="reveal">
@@ -2120,6 +2156,9 @@ var templates = map[string]string{
     <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
 
     <script>
+        const sunSVG = '<svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+        const moonSVG = '<svg class="icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+
         function initTheme() {
             const saved = localStorage.getItem('cloud_slides_theme') || 'gruvbox-dark';
             document.documentElement.setAttribute('data-theme', saved);
@@ -2137,7 +2176,7 @@ var templates = map[string]string{
         }
 
         function updateThemeUI(theme) {
-            document.getElementById('theme-icon').textContent = theme === 'gruvbox-light' ? '☀️' : '🌙';
+            document.getElementById('theme-icon-container').innerHTML = theme === 'gruvbox-light' ? sunSVG : moonSVG;
             document.getElementById('theme-text').textContent = theme === 'gruvbox-light' ? 'Gruvbox Light' : 'Gruvbox Dark';
         }
 
