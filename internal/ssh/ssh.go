@@ -72,7 +72,7 @@ func (s *Server) teaHandler(sess ssh.Session) (tea.Model, []tea.ProgramOption) {
 			wish.Fatalln(sess, fmt.Sprintf("presentation not found: %s", presID))
 			return nil, nil
 		}
-		return newSlideViewer(pres.Title, pres.Content, width, height, false, nil), []tea.ProgramOption{tea.WithAltScreen()}
+		return newSlideViewer(pres.Title, pres.Content, width, height, false, nil, pty.Term), []tea.ProgramOption{tea.WithAltScreen()}
 	}
 
 	// Default to showing the presentation dashboard list
@@ -84,7 +84,7 @@ func (s *Server) teaHandler(sess ssh.Session) (tea.Model, []tea.ProgramOption) {
 		return nil, nil
 	}
 
-	return newDashboard(presList, width, height, s.db), []tea.ProgramOption{tea.WithAltScreen()}
+	return newDashboard(presList, width, height, s.db, pty.Term), []tea.ProgramOption{tea.WithAltScreen()}
 }
 
 
@@ -98,9 +98,10 @@ type dashboardModel struct {
 	selectedModel tea.Model
 	activeView    string // "list" or "slides"
 	dbClient      *db.Client
+	term          string
 }
 
-func newDashboard(list []db.Presentation, w, h int, dbClient *db.Client) *dashboardModel {
+func newDashboard(list []db.Presentation, w, h int, dbClient *db.Client, term string) *dashboardModel {
 	return &dashboardModel{
 		presentations: list,
 		cursor:        0,
@@ -108,6 +109,7 @@ func newDashboard(list []db.Presentation, w, h int, dbClient *db.Client) *dashbo
 		height:        h,
 		activeView:    "list",
 		dbClient:      dbClient,
+		term:          term,
 	}
 }
 
@@ -156,7 +158,7 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter":
 			if len(m.presentations) > 0 {
 				p := m.presentations[m.cursor]
-				m.selectedModel = newSlideViewer(p.Title, p.Content, m.width, m.height, true, m)
+				m.selectedModel = newSlideViewer(p.Title, p.Content, m.width, m.height, true, m, m.term)
 				m.activeView = "slides"
 			}
 		}
@@ -206,9 +208,10 @@ type slideViewerModel struct {
 	height     int
 	backToList bool
 	parent     *dashboardModel
+	proto      Protocol
 }
 
-func newSlideViewer(title, content string, w, h int, backToList bool, parent *dashboardModel) *slideViewerModel {
+func newSlideViewer(title, content string, w, h int, backToList bool, parent *dashboardModel, term string) *slideViewerModel {
 	// Split slides by horizontal rule
 	rawSlides := strings.Split(content, "\n---")
 	var slides []string
@@ -224,6 +227,7 @@ func newSlideViewer(title, content string, w, h int, backToList bool, parent *da
 		height:     h,
 		backToList: backToList,
 		parent:     parent,
+		proto:      DetectProtocol(term),
 	}
 }
 
@@ -247,6 +251,9 @@ func (m *slideViewerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.current > 0 {
 				m.current--
 			}
+		case "i":
+			// Cycle image rendering mode: blocks -> kitty -> iterm2 -> off.
+			m.proto = m.proto.Next()
 		case "q", "esc":
 			if !m.backToList {
 				return m, tea.Quit
@@ -262,41 +269,84 @@ func (m *slideViewerModel) View() string {
 	}
 
 	content := m.slides[m.current]
+	urls := ExtractImageURLs(content)
+	hasImages := len(urls) > 0 && m.proto != ProtoOff
 
-	// Use glamour to render markdown
+	// Render the slide text (images stripped) with glamour.
+	textSrc := content
+	if hasImages {
+		textSrc = StripImages(content)
+	}
 	r, err := glamour.NewTermRenderer(
 		glamour.WithAutoStyle(),
 		glamour.WithWordWrap(m.width-8),
 	)
 	var rendered string
 	if err != nil {
-		rendered = content
+		rendered = textSrc
 	} else {
-		rendered, err = r.Render(content)
+		rendered, err = r.Render(textSrc)
 		if err != nil {
-			rendered = content
+			rendered = textSrc
 		}
 	}
 
-	// Create borders/padding using lipgloss
+	// When a slide has images, shrink the text box to leave room below it.
+	boxHeight := m.height - 6
+	imgRows := 0
+	if hasImages {
+		imgRows = (m.height - 6) * 3 / 5
+		boxHeight = (m.height - 6) - imgRows - 1
+		if boxHeight < 3 {
+			boxHeight = 3
+		}
+	}
+
 	borderStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#7D56F4")).
+		BorderForeground(lipgloss.Color("#fe8019")).
 		Padding(1, 2).
 		Width(m.width - 4).
-		Height(m.height - 6)
-
-	// Ensure rendered is wrapped nicely
+		Height(boxHeight)
 	slideView := borderStyle.Render(rendered)
+
+	// Render images below the text box.
+	var imgOut strings.Builder
+	if hasImages {
+		cols := m.width - 8
+		if cols < 8 {
+			cols = 8
+		}
+		per := imgRows
+		if len(urls) > 1 {
+			per = imgRows / len(urls)
+		}
+		if per < 3 {
+			per = 3
+		}
+		for _, u := range urls {
+			img, lerr := LoadImage(u, "")
+			if lerr != nil {
+				imgOut.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("#888888")).
+					Render(fmt.Sprintf("[image unavailable: %s]", u)) + "\n")
+				continue
+			}
+			imgOut.WriteString(RenderImage(img, m.proto, cols, per))
+		}
+	}
 
 	// Footer status bar
 	footerStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("#888888")).
 		Bold(true)
 
-	navTips := "[left/right: prev/next | q: exit]"
+	imgMode := ""
+	if len(urls) > 0 {
+		imgMode = " | i: image=" + m.proto.String()
+	}
+	navTips := "[left/right: prev/next | q: exit" + imgMode + "]"
 	slideProgress := fmt.Sprintf("Slide %d / %d", m.current+1, len(m.slides))
 	footer := fmt.Sprintf("%-50s %s", footerStyle.Render(m.title+" - "+slideProgress), footerStyle.Render(navTips))
 
-	return slideView + "\n" + footer
+	return slideView + "\n" + imgOut.String() + footer
 }
