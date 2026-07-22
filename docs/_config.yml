@@ -1,0 +1,31 @@
+title: Dionysus
+tagline: Self-hosted Markdown presentation platform
+description: >-
+  Dionysus is a self-hosted presentation platform written in Go. Author decks
+  in Markdown and deliver them over the web (Reveal.js) or over SSH in the
+  terminal, with a built-in MCP server for AI agents.
+author: olafkfreund
+
+# Published at https://olafkfreund.github.io/dionysus
+url: "https://olafkfreund.github.io"
+baseurl: "/dionysus"
+repo: "https://github.com/olafkfreund/dionysus"
+
+markdown: kramdown
+kramdown:
+  syntax_highlighter: rouge
+  input: GFM
+
+permalink: /blog/:year/:month/:day/:title/
+
+# Site chrome links (rendered in order, no icons)
+nav:
+  - title: Home
+    url: /
+  - title: Documentation
+    url: /docs/
+  - title: Blog
+    url: /blog/
+
+exclude:
+  - README.md
