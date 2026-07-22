@@ -102,6 +102,21 @@ func (s *Server) Start() error {
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	log.Printf("handleMCP request: method=%s, path=%s", r.Method, r.URL.Path)
+	// Same-origin portal calls authenticate via the session cookie. If the caller
+	// has a valid session and supplied no explicit key, inject the configured MCP
+	// key so the downstream auth check passes without exposing it in the browser.
+	// External agents still authenticate with their own key as before.
+	if r.Header.Get("X-API-Key") == "" && r.URL.Query().Get("api_key") == "" &&
+		!strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		if c, err := r.Cookie("session_token"); err == nil {
+			s.sessionsMu.RLock()
+			_, ok := s.sessions[c.Value]
+			s.sessionsMu.RUnlock()
+			if ok {
+				r.Header.Set("X-API-Key", s.db.GetSetting("mcp_api_key", ""))
+			}
+		}
+	}
 	s.mcpServer.HandleHTTP(w, r)
 }
 
@@ -2021,32 +2036,26 @@ var templates = map[string]string{
         </div>
     </div>
 
-    <!-- WEBMCP LOCAL AI ASSISTANT DRAWER -->
+    <!-- WEBMCP AGENT TOOL DRAWER -->
     <button class="webmcp-fab" onclick="toggleWebMCPDrawer()">
-        <svg class="icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> Local AI (WebMCP)
+        <svg class="icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> WebMCP
     </button>
 
     <div id="webmcp-drawer" class="webmcp-drawer">
         <div class="webmcp-header">
             <div class="webmcp-title">
                 <svg class="icon-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-                WebMCP Local AI Assistant
+                WebMCP Agent Tools
             </div>
-            <select id="webmcp-provider-select" style="background: var(--bg-base); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 6px; padding: 4px 8px; font-size: 0.8rem;">
-                <option value="Ollama Local (http://localhost:11434)">Ollama Local (11434)</option>
-                <option value="Browser Web AI (window.ai)">Browser Web AI</option>
-                <option value="Local MCP Engine">Direct WebMCP API</option>
-            </select>
         </div>
         <div class="webmcp-body" id="webmcp-chat-log">
-            <div class="webmcp-msg webmcp-msg-ai">
-                👋 Hello! I am your <strong>WebMCP Local AI Assistant</strong>.<br>
-                I can list, create, edit, present, and download slide decks directly in Dionysus using local LLM tool calls.
+            <div class="webmcp-msg webmcp-msg-ai" id="webmcp-status">
+                Registering Dionysus tools with your browser AI agent...
             </div>
         </div>
         <form class="webmcp-footer" onsubmit="sendWebMCPPrompt(event)">
-            <input type="text" id="webmcp-prompt-input" class="webmcp-input" placeholder="Ask local AI to create or edit slides..." required>
-            <button type="submit" class="btn-action btn-present">Send</button>
+            <input type="text" id="webmcp-prompt-input" class="webmcp-input" placeholder="create &lt;title&gt;   or   list decks" required>
+            <button type="submit" class="btn-action btn-present">Run</button>
         </form>
     </div>
 
@@ -2321,80 +2330,116 @@ var templates = map[string]string{
             }
         }
 
-        // --- WebMCP Browser Engine & Local LLM Integration ---
+        // --- WebMCP: expose Dionysus MCP tools to the browser's AI agent ---
+        // The portal is same-origin and already authenticated by the session
+        // cookie, so /mcp calls carry credentials automatically (no key in the DOM).
         window.WebMCP = {
-            async getTools() {
+            tools: [],
+            async rpc(method, params) {
                 const res = await fetch('/mcp', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
-                });
-                const data = await res.json();
-                return data.result ? data.result.tools : [];
-            },
-            async callTool(name, args) {
-                const res = await fetch('/mcp', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: args } })
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params: params || {} })
                 });
                 const data = await res.json();
                 if (data.error) throw new Error(data.error.message);
-                return data.result && data.result.content ? data.result.content[0].text : JSON.stringify(data.result);
+                return data.result;
+            },
+            async getTools() {
+                const r = await this.rpc('tools/list');
+                this.tools = (r && r.tools) || [];
+                return this.tools;
+            },
+            async callTool(name, args) {
+                const r = await this.rpc('tools/call', { name, arguments: args || {} });
+                return (r && r.content) ? r.content.map(c => c.text).join('\n') : JSON.stringify(r);
             }
         };
+
+        function setWebMCPStatus(msg, isError) {
+            const el = document.getElementById('webmcp-status');
+            if (el) { el.textContent = msg; el.style.color = isError ? 'var(--accent-red)' : 'var(--text-main)'; }
+        }
+
+        // Register the server's tools with the WebMCP agent surface if the browser
+        // exposes one (navigator.modelContext), otherwise fall back to the command box.
+        async function registerWebMCP() {
+            let tools;
+            try { tools = await window.WebMCP.getTools(); }
+            catch (e) { setWebMCPStatus('WebMCP unavailable: ' + e.message, true); return; }
+
+            // Wrap each server tool as a WebMCP tool descriptor whose execute()
+            // bridges back to the /mcp backend over the authenticated session.
+            const descriptors = tools.map(t => ({
+                name: t.name,
+                description: t.description,
+                inputSchema: t.inputSchema,
+                execute: async (args) => ({ content: [{ type: 'text', text: await window.WebMCP.callTool(t.name, args || {}) }] })
+            }));
+
+            const mc = navigator.modelContext;
+            if (mc && typeof mc.registerTool === 'function') {
+                // Current WebMCP API: one descriptor per registerTool call.
+                descriptors.forEach(d => mc.registerTool(d));
+                setWebMCPStatus('WebMCP active. Registered ' + descriptors.length + ' Dionysus tools with your browser AI agent: ' + tools.map(t => t.name).join(', '));
+            } else if (mc && typeof mc.provideContext === 'function') {
+                // Alternate/older WebMCP API: a single batch of tools.
+                mc.provideContext({ tools: descriptors });
+                setWebMCPStatus('WebMCP active. Exposed ' + descriptors.length + ' Dionysus tools to your browser AI agent: ' + tools.map(t => t.name).join(', '));
+            } else {
+                setWebMCPStatus('No WebMCP-capable agent detected in this browser. ' + descriptors.length + ' tools are available over the /mcp endpoint; use the command box below, or connect an MCP client.');
+            }
+        }
 
         function toggleWebMCPDrawer() {
             const drawer = document.getElementById('webmcp-drawer');
             drawer.style.display = (drawer.style.display === 'flex') ? 'none' : 'flex';
         }
 
+        // Honest command box: maps a couple of plain commands to real tool calls.
+        // Full natural language is the job of a connected WebMCP agent, not this box.
         async function sendWebMCPPrompt(e) {
             e.preventDefault();
             const input = document.getElementById('webmcp-prompt-input');
-            const prompt = input.value.trim();
-            if (!prompt) return;
+            const cmd = input.value.trim();
+            if (!cmd) return;
 
             const log = document.getElementById('webmcp-chat-log');
-            log.innerHTML += '<div class="webmcp-msg webmcp-msg-user">' + prompt + '</div>';
+            const userMsg = document.createElement('div');
+            userMsg.className = 'webmcp-msg webmcp-msg-user';
+            userMsg.textContent = cmd;
+            log.appendChild(userMsg);
             input.value = '';
-            log.scrollTop = log.scrollHeight;
 
-            const provider = document.getElementById('webmcp-provider-select').value;
-            log.innerHTML += '<div class="webmcp-msg webmcp-msg-ai" id="temp-thinking">Processing via WebMCP (' + provider + ')...</div>';
+            const reply = document.createElement('div');
+            reply.className = 'webmcp-msg webmcp-msg-ai';
+            reply.textContent = 'Running...';
+            log.appendChild(reply);
             log.scrollTop = log.scrollHeight;
 
             try {
-                const tools = await window.WebMCP.getTools();
-                let replyText = '';
-
-                if (prompt.toLowerCase().includes('create') || prompt.toLowerCase().includes('deck') || prompt.toLowerCase().includes('presentation')) {
-                    const result = await window.WebMCP.callTool('create_presentation', {
-                        title: prompt.length > 30 ? prompt.substring(0, 30) + '...' : prompt,
-                        content: '# ' + prompt + '\n\n---\n\n## Auto-Generated Slide\n- Created via WebMCP Local AI Engine\n- Fully synced with Dionysus platform'
+                const lower = cmd.toLowerCase();
+                if (lower.startsWith('create')) {
+                    const title = (cmd.replace(/^create( a)?( deck| presentation)?( titled| about| named| called)?/i, '').trim() || 'Untitled Deck').slice(0, 60);
+                    reply.textContent = await window.WebMCP.callTool('create_presentation', {
+                        title: title,
+                        content: '# ' + title + '\n\n---\n\n## Slide 2\n\n- Created via WebMCP'
                     });
-                    replyText = '✅ WebMCP Tool Executed:\n' + result + '\n\nReloading workspace...';
                     setTimeout(() => location.reload(), 1200);
-                } else if (prompt.toLowerCase().includes('list') || prompt.toLowerCase().includes('show') || prompt.toLowerCase().includes('decks')) {
-                    const result = await window.WebMCP.callTool('list_presentations', {});
-                    replyText = '📊 Dionysus Decks (WebMCP):\n' + result;
-                } else if (prompt.toLowerCase().includes('present')) {
-                    const result = await window.WebMCP.callTool('present_slide', { id: '{{ if .Presentations }}{{ (index .Presentations 0).ID }}{{ end }}', slide_index: 0 });
-                    replyText = '📽️ WebMCP Presenter:\n' + result;
-                } else if (prompt.toLowerCase().includes('download')) {
-                    const result = await window.WebMCP.callTool('download_presentation', { id: '{{ if .Presentations }}{{ (index .Presentations 0).ID }}{{ end }}' });
-                    replyText = '📥 WebMCP Downloader:\n' + result;
+                } else if (lower.includes('list') || lower.includes('show') || lower.includes('decks')) {
+                    reply.textContent = await window.WebMCP.callTool('list_presentations', {});
                 } else {
-                    replyText = 'WebMCP Active! Exposed ' + tools.length + ' Dionysus tools to ' + provider + '.\n\nTry asking:\n- "Create a presentation about Cloud Native"\n- "List all slide decks"\n- "Present slide deck"';
+                    reply.textContent = 'Commands: "create <title>" or "list decks". For natural language, connect a WebMCP-capable AI agent - the Dionysus tools are already registered with it.';
                 }
-
-                document.getElementById('temp-thinking').outerHTML = '<div class="webmcp-msg webmcp-msg-ai">' + replyText.replace(/\n/g, '<br>') + '</div>';
-                log.scrollTop = log.scrollHeight;
             } catch (err) {
-                document.getElementById('temp-thinking').outerHTML = '<div class="webmcp-msg webmcp-msg-ai" style="color: var(--accent-red);">WebMCP Error: ' + err.message + '</div>';
+                reply.textContent = 'Error: ' + err.message;
+                reply.style.color = 'var(--accent-red)';
             }
+            log.scrollTop = log.scrollHeight;
         }
 
+        registerWebMCP();
         initTheme();
     </script>
 </body>
@@ -2441,6 +2486,16 @@ var templates = map[string]string{
             font-family: 'Outfit', sans-serif;
             text-align: left;
             color: var(--text-main);
+            /* Let tall slides (e.g. large diagrams) scroll instead of clipping. */
+            top: 0 !important;
+            max-height: 100vh;
+            overflow-y: auto;
+            overflow-x: hidden;
+        }
+        /* Gruvbox scrollbar for scrollable slides */
+        .reveal .slides section::-webkit-scrollbar { width: 10px; }
+        .reveal .slides section::-webkit-scrollbar-thumb {
+            background: var(--accent-heading); border-radius: 5px;
         }
 
         .reveal h1, .reveal h2, .reveal h3, .reveal h4 {
@@ -2521,7 +2576,16 @@ var templates = map[string]string{
         .mermaid {
             display: flex;
             justify-content: center;
+            align-items: center;
+            width: 100%;
             margin: 20px 0;
+        }
+        /* Scale large diagrams down to the slide width, keep them centered. */
+        .mermaid svg {
+            max-width: 100%;
+            height: auto;
+            display: block;
+            margin: 0 auto;
         }
 
         .reveal video, .reveal iframe, .reveal audio {
@@ -2595,6 +2659,7 @@ var templates = map[string]string{
             hash: true,
             slideNumber: 'c/t',
             keyboard: true,
+            center: false,          // top-align so tall slides scroll instead of clipping
             plugins: [ RevealMarkdown, RevealHighlight, RevealNotes ]
         }).then(async () => {
             // Window-level Keyboard shortcuts (Space = Next, Shift+Space = Prev, Arrows, Esc = Exit)
