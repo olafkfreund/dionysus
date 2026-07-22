@@ -223,7 +223,7 @@ func (c *Client) GetAllUsers() ([]User, error) {
 // SeedMultimediaDemo creates a rich multimedia presentation with Mermaid, images, video and code
 func (c *Client) SeedMultimediaDemo(userID string) (*Presentation, error) {
 	title := "Multimedia & Diagram Demo"
-	content := `# Cloud-Slides Multimedia Demo
+	content := `# Dionysus Multimedia Demo
 ### Dynamic Markdown Presentation Platform
 
 ---
@@ -241,7 +241,7 @@ func (c *Client) SeedMultimediaDemo(userID string) (*Presentation, error) {
 ### Architecture Flowchart
 ` + "```mermaid" + `
 graph TD
-    A[Markdown Source] --> B(Cloud-Slides Engine)
+    A[Markdown Source] --> B(Dionysus Engine)
     B --> C{Output Channel}
     C -->|Web Browser| D[Reveal.js + Monaco Editor]
     C -->|SSH Terminal| E[Charm CLI Wish + Bubble Tea]

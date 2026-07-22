@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -20,6 +21,9 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/github"
 )
+
+//go:embed logo.png
+var logoBytes []byte
 
 type Server struct {
 	addr        string
@@ -57,6 +61,7 @@ func (s *Server) Start() error {
 
 	// Static routes
 	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/logo.png", s.handleLogo)
 	mux.HandleFunc("/login", s.handleLogin)
 	mux.HandleFunc("/logout", s.handleLogout)
 	mux.HandleFunc("/auth/github", s.handleGitHubLogin)
@@ -81,6 +86,13 @@ func (s *Server) Start() error {
 
 	log.Printf("Starting HTTP Web Server on %s", s.addr)
 	return http.ListenAndServe(s.addr, mux)
+}
+
+func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
+	log.Printf("handleLogo served %d bytes", len(logoBytes))
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(logoBytes)
 }
 
 // Authentication middleware
@@ -146,6 +158,10 @@ func renderTemplate(w http.ResponseWriter, tmplName string, data interface{}) {
 // --- Route Handlers ---
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/logo.png" {
+		s.handleLogo(w, r)
+		return
+	}
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
@@ -830,7 +846,7 @@ var templates = map[string]string{
 	"login.html": `<!DOCTYPE html>
 <html data-theme="gruvbox-dark">
 <head>
-    <title>Cloud-Slides Login</title>
+    <title>Dionysus Login</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
     <style>
@@ -904,6 +920,14 @@ var templates = map[string]string{
             max-width: 420px;
             box-shadow: 0 20px 40px rgba(0, 0, 0, 0.3);
             text-align: center;
+        }
+
+        .brand-logo-img {
+            height: 64px;
+            width: 64px;
+            border-radius: 12px;
+            margin-bottom: 12px;
+            border: 1px solid var(--border-color);
         }
 
         h1 {
@@ -1040,7 +1064,8 @@ var templates = map[string]string{
     </button>
 
     <div class="login-card">
-        <h1>Cloud-Slides</h1>
+        <img src="/logo.png" alt="Dionysus Logo" class="brand-logo-img">
+        <h1>Dionysus</h1>
         <div class="subtitle">Markdown presentation platform</div>
 
         <div class="auth-tabs">
@@ -1162,7 +1187,7 @@ var templates = map[string]string{
 	"dashboard.html": `<!DOCTYPE html>
 <html data-theme="gruvbox-dark">
 <head>
-    <title>Cloud-Slides Dashboard</title>
+    <title>Dionysus Dashboard</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
     <!-- Monaco Editor AMD Loader -->
@@ -1231,6 +1256,13 @@ var templates = map[string]string{
             align-items: center;
             gap: 10px;
             letter-spacing: -0.5px;
+        }
+
+        .logo-img {
+            height: 32px;
+            width: 32px;
+            border-radius: 6px;
+            border: 1px solid var(--border-color);
         }
 
         .nav-controls {
@@ -1608,7 +1640,9 @@ var templates = map[string]string{
 </head>
 <body>
     <div class="navbar">
-        <div class="logo">Cloud-Slides</div>
+        <div class="logo">
+            <img src="/logo.png" alt="Dionysus Logo" class="logo-img"> Dionysus
+        </div>
         <div class="nav-controls">
             <button class="theme-toggle-btn" onclick="toggleTheme()">
                 <span id="theme-icon-container"></span> <span id="theme-text">Gruvbox Dark</span>
