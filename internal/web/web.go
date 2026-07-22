@@ -633,18 +633,16 @@ func (s *Server) createSession(w http.ResponseWriter, userID string) {
 func (s *Server) handleDashboardPage(w http.ResponseWriter, r *http.Request) {
 	userID := r.Context().Value("userID").(string)
 
-	presentations, err := s.db.GetAllPresentations()
+	// Show only this user's own decks. Using GetAllPresentations here leaked every
+	// user's decks into the dashboard and made deletes look ineffective.
+	presentations, err := s.db.GetUserPresentations(userID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	// Auto seed multimedia presentation if no presentations exist yet
-	if len(presentations) == 0 {
-		if demo, err := s.db.SeedMultimediaDemo(userID); err == nil && demo != nil {
-			presentations = append(presentations, *demo)
-		}
-	}
+	// Note: the demo deck is seeded once when a user is created (see the auth
+	// handlers). Do NOT re-seed here on an empty list, or deleting your last deck
+	// would resurrect it on the next dashboard load.
 
 	gitSources, err := s.db.GetGitSources(userID)
 	if err != nil {
@@ -717,9 +715,16 @@ func (s *Server) handleAPIPresentations(w http.ResponseWriter, r *http.Request) 
 
 	switch r.Method {
 	case http.MethodGet:
+		// Only the user's own decks. No fallback to GetAllPresentations: an empty
+		// list must stay empty, otherwise deleting your last deck surfaces every
+		// other user's decks and reads as "delete didn't work".
 		list, err := s.db.GetUserPresentations(userID)
-		if err != nil || len(list) == 0 {
-			list, _ = s.db.GetAllPresentations()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if list == nil {
+			list = []db.Presentation{}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(list)
