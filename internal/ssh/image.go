@@ -128,6 +128,20 @@ func LoadImage(url, baseDir string) (image.Image, error) {
 }
 
 func loadImageUncached(url, baseDir string) (image.Image, error) {
+	// data:<mime>;base64,<data> - e.g. images imported from PPTX.
+	if strings.HasPrefix(url, "data:") {
+		i := strings.Index(url, ",")
+		if i < 0 || !strings.Contains(url[:i], "base64") {
+			return nil, fmt.Errorf("unsupported data URI")
+		}
+		raw, err := base64.StdEncoding.DecodeString(url[i+1:])
+		if err != nil {
+			return nil, err
+		}
+		img, _, err := image.Decode(bytes.NewReader(raw))
+		return img, err
+	}
+
 	var rc io.ReadCloser
 	if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
 		client := &http.Client{Timeout: 12 * time.Second}
