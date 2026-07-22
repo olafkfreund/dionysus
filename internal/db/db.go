@@ -258,10 +258,10 @@ func (c *Client) SeedMultimediaDemo(userID string) (*Presentation, error) {
 ### Architecture Flowchart
 ` + "```mermaid" + `
 graph TD
-    A[Markdown Source] --> B(Dionysus Engine)
-    B --> C{Output Channel}
-    C -->|Web Browser| D[Reveal.js + Monaco Editor]
-    C -->|SSH Terminal| E[Charm CLI Wish + Bubble Tea]
+    A["Markdown Source"] --> B["Dionysus Engine"]
+    B --> C{"Output Channel"}
+    C -->|Web Browser| D["Reveal.js + Monaco Editor"]
+    C -->|SSH Terminal| E["Charm CLI Wish + Bubble Tea"]
 ` + "```" + `
 
 ---

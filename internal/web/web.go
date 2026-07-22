@@ -2221,20 +2221,31 @@ var templates = map[string]string{
             hash: true,
             slideNumber: 'c/t',
             plugins: [ RevealMarkdown, RevealHighlight, RevealNotes ]
-        }).then(() => {
+        }).then(async () => {
             const currentTheme = document.documentElement.getAttribute('data-theme') === 'gruvbox-light' ? 'default' : 'dark';
-            mermaid.initialize({ startOnLoad: false, theme: currentTheme });
-            
-            // Convert any pre code tags with class mermaid to mermaid diagrams
-            document.querySelectorAll('pre code.language-mermaid').forEach((block) => {
-                const pre = block.parentElement;
-                const div = document.createElement('div');
-                div.className = 'mermaid';
-                div.textContent = block.textContent;
-                pre.replaceWith(div);
-            });
-            
-            mermaid.run();
+            if (window.mermaid) {
+                mermaid.initialize({
+                    startOnLoad: false,
+                    theme: currentTheme,
+                    securityLevel: 'loose'
+                });
+                
+                // Convert any pre code tags with class mermaid to mermaid diagrams
+                document.querySelectorAll('pre code.language-mermaid').forEach((block) => {
+                    const pre = block.parentElement;
+                    const div = document.createElement('div');
+                    div.className = 'mermaid';
+                    let text = block.textContent || block.innerText || '';
+                    div.textContent = text.trim();
+                    pre.replaceWith(div);
+                });
+                
+                try {
+                    await mermaid.run();
+                } catch (e) {
+                    console.warn("Mermaid render warning:", e);
+                }
+            }
         });
     </script>
 </body>
